@@ -41,6 +41,8 @@
 /* ---- Telemetry UART (LP_FLEXCOMM2 / LPUART2 on J9[5] TX / J9[9] RX) ---- */
 #define TELEM_LPUART_BASE            LPUART2
 #define TELEM_LPUART_INSTANCE        2U
+#define TELEM_LPUART_IRQN            LP_FLEXCOMM2_IRQn
+#define TELEM_LPUART_IRQ_PRIORITY    3U
 #define TELEM_LPUART_CLK_HZ          12000000U
 #define TELEM_UART_BAUD              230400U
 #define TELEM_DEFAULT_RATE_HZ        25U

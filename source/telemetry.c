@@ -84,6 +84,9 @@ void telemetry_init(void)
                             (uint32_t)kLPUART_FramingErrorInterruptEnable |
                             (uint32_t)kLPUART_NoiseErrorInterruptEnable |
                             (uint32_t)kLPUART_ParityErrorInterruptEnable);
+
+    NVIC_SetPriority(TELEM_LPUART_IRQN, TELEM_LPUART_IRQ_PRIORITY);
+    (void)EnableIRQ(TELEM_LPUART_IRQN);
 }
 
 bool telemetry_send_line(const char *line, size_t len)

@@ -36,6 +36,12 @@ typedef struct {
     void *irq_handle;
     LP_FLEXCOMM_PERIPH_T irq_periph;
 
+    bool nvic_prio_set;
+    IRQn_Type nvic_prio_irqn;
+    uint32_t nvic_priority;
+    bool nvic_irq_enabled;
+    IRQn_Type nvic_enabled_irqn;
+
     uint32_t enabled_irqs;
     uint32_t status_flags;
     uint32_t cleared_flags_history;
@@ -102,6 +108,20 @@ static void mock_drain_tx_isr(void)
     if (s_mock.tx_len < sizeof(s_mock.tx_out)) {
         s_mock.tx_out[s_mock.tx_len] = '\0';
     }
+}
+
+void NVIC_SetPriority(IRQn_Type IRQn, uint32_t priority)
+{
+    s_mock.nvic_prio_set = true;
+    s_mock.nvic_prio_irqn = IRQn;
+    s_mock.nvic_priority = priority;
+}
+
+status_t EnableIRQ(IRQn_Type interrupt)
+{
+    s_mock.nvic_irq_enabled = true;
+    s_mock.nvic_enabled_irqn = interrupt;
+    return kStatus_Success;
 }
 
 void LP_FLEXCOMM_SetIRQHandler(uint32_t instance,
@@ -244,6 +264,12 @@ static void test_init_configures_lpuart2_230400_and_irq(void)
     assert(s_mock.irq_instance == 2U);
     assert(s_mock.irq_handler != NULL);
     assert(s_mock.irq_periph == LP_FLEXCOMM_PERIPH_LPUART);
+
+    assert(s_mock.nvic_prio_set);
+    assert(s_mock.nvic_prio_irqn == TELEM_LPUART_IRQN);
+    assert(s_mock.nvic_priority == TELEM_LPUART_IRQ_PRIORITY);
+    assert(s_mock.nvic_irq_enabled);
+    assert(s_mock.nvic_enabled_irqn == TELEM_LPUART_IRQN);
 
     const uint32_t expected_rx_irqs = (uint32_t)kLPUART_RxDataRegFullInterruptEnable |
                                       (uint32_t)kLPUART_RxOverrunInterruptEnable |

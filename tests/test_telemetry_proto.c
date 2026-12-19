@@ -601,6 +601,71 @@ static void test_cmd_running_interlocks(void)
     assert_reply(n, reply, "ERR CMD\n");
 }
 
+static void test_arbitrate_sw2_press_blocks_remote_start(void)
+{
+    telem_actions_t act;
+    telem_decision_t dec;
+
+    /* 1. IDLE + remote start while SW2 is physically held down -> MUST block start & consume press */
+    memset(&act, 0, sizeof(act));
+    act.req_start = true;
+    telem_arbitrate_tick(false, false, false, false, true, &act, &dec);
+    assert(!dec.start_robot);
+    assert(!dec.stop_robot);
+    assert(dec.consume_sw2_press);
+    assert(dec.remote_start_blocked);
+
+    /* 2. IDLE + remote start on same tick as SW2 1s hold -> switch preset, MUST NOT start */
+    memset(&act, 0, sizeof(act));
+    act.req_start = true;
+    telem_arbitrate_tick(false, false, false, true, true, &act, &dec);
+    assert(!dec.start_robot);
+    assert(dec.switch_preset);
+    assert(dec.consume_sw2_press);
+    assert(dec.remote_start_blocked);
+
+    /* 3. IDLE + SW2 short-click + remote stop in same tick -> stop wins, MUST NOT start */
+    memset(&act, 0, sizeof(act));
+    act.req_stop = true;
+    telem_arbitrate_tick(false, false, true, false, false, &act, &dec);
+    assert(!dec.start_robot);
+    assert(!dec.remote_start_blocked);
+
+    /* 4. IDLE + clean remote start (SW2 not pressed) -> starts robot */
+    memset(&act, 0, sizeof(act));
+    act.req_start = true;
+    telem_arbitrate_tick(false, false, false, false, false, &act, &dec);
+    assert(dec.start_robot);
+    assert(!dec.consume_sw2_press);
+    assert(!dec.remote_start_blocked);
+
+    /* 5. IDLE + clean SW2 short-click -> starts robot */
+    memset(&act, 0, sizeof(act));
+    telem_arbitrate_tick(false, false, true, false, false, &act, &dec);
+    assert(dec.start_robot);
+
+    /* 6. IDLE + remote preset (no SW2 hold) -> loads preset */
+    memset(&act, 0, sizeof(act));
+    act.req_preset = 2U;
+    telem_arbitrate_tick(false, false, false, false, false, &act, &dec);
+    assert(!dec.switch_preset);
+    assert(dec.load_preset == 2U);
+
+    /* 7. RUNNING + SW2 press -> stops robot and consumes press */
+    memset(&act, 0, sizeof(act));
+    telem_arbitrate_tick(true, true, false, false, true, &act, &dec);
+    assert(dec.stop_robot);
+    assert(dec.consume_sw2_press);
+    assert(!dec.start_robot);
+
+    /* 8. RUNNING + remote stop -> stops robot without consuming SW2 */
+    memset(&act, 0, sizeof(act));
+    act.req_stop = true;
+    telem_arbitrate_tick(true, false, false, false, false, &act, &dec);
+    assert(dec.stop_robot);
+    assert(!dec.consume_sw2_press);
+}
+
 int main(void)
 {
     test_crc8_vectors();
@@ -609,6 +674,7 @@ int main(void)
     test_fixed_point_parse_and_format();
     test_cmd_idle_mutations_and_bounds();
     test_cmd_running_interlocks();
+    test_arbitrate_sw2_press_blocks_remote_start();
     puts("test_telemetry_proto: ALL PASSED");
     return 0;
 }

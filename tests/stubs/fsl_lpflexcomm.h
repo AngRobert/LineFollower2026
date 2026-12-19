@@ -5,6 +5,15 @@
 
 typedef int32_t status_t;
 
+typedef enum
+{
+    LP_FLEXCOMM0_IRQn = 51,
+    LP_FLEXCOMM2_IRQn = 53,
+} IRQn_Type;
+
+void NVIC_SetPriority(IRQn_Type IRQn, uint32_t priority);
+status_t EnableIRQ(IRQn_Type interrupt);
+
 enum
 {
     kStatus_Success = 0,

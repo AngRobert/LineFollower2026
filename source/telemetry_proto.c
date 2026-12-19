@@ -778,3 +778,50 @@ size_t telem_handle_command(const char *cmd_line,
             return fmt_reply_str(reply, reply_cap, "ERR CMD\n");
     }
 }
+
+void telem_arbitrate_tick(bool is_running,
+                          bool sw2_stop,
+                          bool sw2_start,
+                          bool sw2_hold,
+                          bool sw2_is_pressed,
+                          const telem_actions_t *telem_act,
+                          telem_decision_t *out)
+{
+    if (out == NULL) {
+        return;
+    }
+
+    out->start_robot          = false;
+    out->stop_robot           = false;
+    out->consume_sw2_press    = false;
+    out->switch_preset        = false;
+    out->load_preset          = 0U;
+    out->remote_start_blocked = false;
+
+    const bool req_stop   = (telem_act != NULL) && telem_act->req_stop;
+    const bool req_start  = (telem_act != NULL) && telem_act->req_start;
+    const uint8_t req_pre = (telem_act != NULL) ? telem_act->req_preset : 0U;
+
+    if (is_running) {
+        if (sw2_stop || req_stop) {
+            out->stop_robot        = true;
+            out->consume_sw2_press = sw2_stop;
+        }
+        return;
+    }
+
+    if (sw2_hold) {
+        out->switch_preset = true;
+    } else if (req_pre != 0U) {
+        out->load_preset = req_pre;
+    }
+
+    if (req_start && !req_stop && (sw2_is_pressed || sw2_hold)) {
+        out->consume_sw2_press    = true;
+        out->remote_start_blocked = true;
+    }
+
+    if (!req_stop && (sw2_start || (req_start && !sw2_is_pressed && !sw2_hold))) {
+        out->start_robot = true;
+    }
+}

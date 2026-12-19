@@ -293,24 +293,32 @@ int main(void)
             telem_actions_t telem_act;
             telemetry_process_rx(&telem_act);
 
-            /* Apply state transitions with strict stop priority */
-            if (g_params.state == STATE_RUNNING) {
-                if (sw2_stop || telem_act.req_stop) {
-                    robot_stop(&line_pid, &last_valid_pos, &lost_line_ticks);
-                    if (sw2_stop) {
-                        button_consume_press();
-                    }
-                }
-            } else {
-                if (sw2_hold) {
-                    params_switch_preset();
-                } else if (telem_act.req_preset != 0U) {
-                    params_load_preset(telem_act.req_preset);
-                }
+            /* Apply state transitions with strict stop and physical SW2 priority */
+            telem_decision_t dec;
+            telem_arbitrate_tick(g_params.state == STATE_RUNNING,
+                                 sw2_stop,
+                                 sw2_start,
+                                 sw2_hold,
+                                 button_is_pressed() != 0,
+                                 &telem_act,
+                                 &dec);
 
-                if (!telem_act.req_stop && (sw2_start || telem_act.req_start)) {
-                    robot_start(&line_pid, &last_valid_pos, &lost_line_ticks);
-                }
+            if (dec.stop_robot) {
+                robot_stop(&line_pid, &last_valid_pos, &lost_line_ticks);
+            }
+            if (dec.consume_sw2_press) {
+                button_consume_press();
+            }
+            if (dec.switch_preset) {
+                params_switch_preset();
+            } else if (dec.load_preset != 0U) {
+                params_load_preset(dec.load_preset);
+            }
+            if (dec.remote_start_blocked) {
+                (void)telemetry_send_line("OK st=IDLE\n", 11U);
+            }
+            if (dec.start_robot) {
+                robot_start(&line_pid, &last_valid_pos, &lost_line_ticks);
             }
 
             if (g_params.state != STATE_RUNNING) {

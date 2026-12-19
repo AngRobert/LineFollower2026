@@ -80,4 +80,21 @@ size_t telem_handle_command(const char *cmd_line,
                             telem_actions_t *actions,
                             char *reply, size_t reply_cap);
 
+typedef struct {
+    bool    start_robot;
+    bool    stop_robot;
+    bool    consume_sw2_press;
+    bool    switch_preset;
+    uint8_t load_preset;        /* 0 = none, 1 or 2 */
+    bool    remote_start_blocked;
+} telem_decision_t;
+
+void telem_arbitrate_tick(bool is_running,
+                          bool sw2_stop,
+                          bool sw2_start,
+                          bool sw2_hold,
+                          bool sw2_is_pressed,
+                          const telem_actions_t *telem_act,
+                          telem_decision_t *out);
+
 #endif /* TELEMETRY_PROTO_H */
