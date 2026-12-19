@@ -10,12 +10,12 @@
 #include "fsl_port.h"
 #include "Config.h"
 #include "control_theory.h"
+#include "logger.h"
 #include "utils.h"
 #include <stdint.h>
 #include <stdbool.h>
 
-/* Set to 1 ONLY while tethered over USB to inspect RAW/NORM/POS in STATE_IDLE.
- * Keep 0 for battery runs (no blocking PRINTF ever executes in STATE_RUNNING). */
+/* Keep 0 for battery runs; use LPUART4 USB-VCOM ('d' / 's') in STATE_IDLE instead. */
 #ifndef DEBUG_LF
 #define DEBUG_LF 0
 #endif
@@ -205,6 +205,7 @@ int main(void)
 
     params_init();
     buttons_init();
+    log_init();
 
     /* Brief warm-up while motors remain actively braked */
     delay_ms_blocking(100);
@@ -224,10 +225,10 @@ int main(void)
 
     float    last_valid_pos  = 0.0f;
     uint16_t lost_line_ticks = 0U;
+    uint16_t all_black_ticks = 0U;
+    uint32_t run_ticks       = 0U;
+    uint8_t  log_div         = 0U;
     uint8_t  btn_div         = 0U;
-#if DEBUG_LF
-    uint8_t  idle_print_div  = 0U;
-#endif
 
     /* 500 Hz deterministic control loop (2 ms tick) */
     SysTick_Config(SystemCoreClock / CONTROL_LOOP_HZ);
@@ -247,6 +248,7 @@ int main(void)
                     if (btn_evt == BUTTON_EVT_PRESS) {
                         g_params.state = STATE_IDLE;
                         HbridgeBrake(&g_hbridge);
+                        log_end_run(LOG_STOP_SW2);
                         button_consume_press();
                     }
                 } else {
@@ -259,6 +261,10 @@ int main(void)
                                  LINE_PID_D_ALPHA);
                         last_valid_pos  = 0.0f;
                         lost_line_ticks = 0U;
+                        all_black_ticks = 0U;
+                        run_ticks       = 0U;
+                        log_div         = 0U;
+                        log_start_run(g_params.active_preset, g_params.base_speed, g_params.kp);
                         g_params.state  = STATE_RUNNING;
                     } else if (btn_evt == BUTTON_EVT_HOLD) {
                         params_switch_preset();
@@ -271,41 +277,51 @@ int main(void)
                 reset_pid_state(&line_pid);
                 last_valid_pos  = 0.0f;
                 lost_line_ticks = 0U;
+                all_black_ticks = 0U;
 
-#if DEBUG_LF
-                /* Strictly IDLE-only 5 Hz sensor check for verifying polarity & bit order */
-                if (++idle_print_div >= 100U) {
-                    idle_print_div = 0U;
-                    uint8_t raw  = read_sensors();
-                    uint8_t norm = normalize_sensors(raw);
-                    float   pos  = 0.0f;
-                    bool    seen = compute_line_position(norm, &pos);
-
-                    PRINTF("P%u RAW=", (unsigned)g_params.active_preset);
-                    binprintf(raw);
-                    PRINTF(" NORM=");
-                    binprintf(norm);
-                    if (seen) {
-                        print_double(" POS=", pos);
-                    } else {
-                        PRINTF(" POS=LOST\r\n");
-                    }
-                }
-#endif
+                /* Strictly IDLE-only LPUART4 VCOM listener (no blocking I/O in RUNNING) */
+                uint8_t live_raw  = read_sensors();
+                uint8_t live_norm = normalize_sensors(live_raw);
+                float   live_pos  = 0.0f;
+                bool    live_seen = compute_line_position(live_norm, &live_pos);
+                log_poll_uart(live_raw, live_norm, live_seen, live_pos);
                 continue;
             }
 
             /* ---- STATE_RUNNING (500 Hz, zero blocking I/O) ---- */
-            uint8_t norm_mask = normalize_sensors(read_sensors());
-            float line_pos = 0.0f;
+            uint8_t raw_mask  = read_sensors();
+            uint8_t norm_mask = normalize_sensors(raw_mask);
+            float   line_pos  = 0.0f;
+            bool    line_seen = compute_line_position(norm_mask, &line_pos);
+            uint32_t t_ms     = run_ticks * (1000U / CONTROL_LOOP_HZ);
 
-            if (compute_line_position(norm_mask, &line_pos)) {
+            /* Finish line detection: all 8 sensors black (0xFF) for FINISH_ALL_BLACK_TICKS */
+            if (norm_mask == 0xFFU) {
+                all_black_ticks++;
+                if (all_black_ticks >= FINISH_ALL_BLACK_TICKS) {
+                    HbridgeBrake(&g_hbridge);
+                    log_record(t_ms, raw_mask, norm_mask, true, 0.0f, 0.0f, 0.0f, 0.0f, false);
+                    log_end_run(LOG_STOP_FINISH);
+                    g_params.state  = STATE_IDLE;
+                    reset_pid_state(&line_pid);
+                    last_valid_pos  = 0.0f;
+                    lost_line_ticks = 0U;
+                    all_black_ticks = 0U;
+                    continue;
+                }
+            } else {
+                all_black_ticks = 0U;
+            }
+
+            if (line_seen) {
                 lost_line_ticks = 0U;
                 last_valid_pos  = line_pos;
             } else {
                 /* All-white: steer toward last-seen side for ~150 ms, then brake failsafe */
                 lost_line_ticks++;
                 if (lost_line_ticks >= LOST_LINE_FAILSAFE_TICKS) {
+                    log_record(t_ms, raw_mask, norm_mask, false, 0.0f, 0.0f, 0.0f, 0.0f, true);
+                    log_end_run(LOG_STOP_LOST_LINE);
                     g_params.state = STATE_IDLE;
                     HbridgeBrake(&g_hbridge);
                     reset_pid_state(&line_pid);
@@ -345,9 +361,19 @@ int main(void)
 
             if (!g_params.motor_enable) {
                 HbridgeBrake(&g_hbridge);
+                speed_left  = 0.0f;
+                speed_right = 0.0f;
             } else {
                 HbridgeSpeed(&g_hbridge, speed_left, speed_right);
             }
+
+            /* Record telemetry into SRAM at 250 Hz (zero UART calls) */
+            if (++log_div >= LOG_DECIMATE_TICKS) {
+                log_div = 0U;
+                log_record(t_ms, raw_mask, norm_mask, line_seen, line_pos, turn_cmd, speed_left, speed_right, false);
+            }
+
+            run_ticks++;
         }
     }
 }

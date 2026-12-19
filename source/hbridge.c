@@ -40,17 +40,18 @@ static inline void set_pwm_duty_float(CTIMER_Type *base, ctimer_match_t periodCh
 
 void HbridgeSpeed(Hbridge *h, float speed_left, float speed_right)
 {
-    /* Optional wiring normalization configured in Config.h */
-#if MOTOR_SWAP_LR
-    float tmp = speed_left;
-    speed_left = speed_right;
-    speed_right = tmp;
-#endif
+    /* Optional wiring normalization configured in Config.h.
+     * Invert logical Left/Right FIRST, then swap channels if needed. */
 #if MOTOR_LEFT_INVERT
     speed_left = -speed_left;
 #endif
 #if MOTOR_RIGHT_INVERT
     speed_right = -speed_right;
+#endif
+#if MOTOR_SWAP_LR
+    float tmp = speed_left;
+    speed_left = speed_right;
+    speed_right = tmp;
 #endif
 
     /* Clamp to -100.0f..+100.0f */
