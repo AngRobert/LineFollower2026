@@ -10,12 +10,14 @@
 #include "fsl_port.h"
 #include "Config.h"
 #include "control_theory.h"
+#include "maze.h"
+#include "logger.h"
+#include "telemetry.h"
 #include "utils.h"
 #include <stdint.h>
 #include <stdbool.h>
 
-/* Set to 1 ONLY while tethered over USB to inspect RAW/NORM/POS in STATE_IDLE.
- * Keep 0 for battery runs (no blocking PRINTF ever executes in STATE_RUNNING). */
+/* Keep 0 for battery runs; use LPUART2 ESP-NOW wireless telemetry or LPUART4 USB-VCOM in IDLE. */
 #ifndef DEBUG_LF
 #define DEBUG_LF 0
 #endif
@@ -26,6 +28,7 @@
 
 volatile bool g_tickFlag = false;
 robot_params_t g_params;
+static maze_solver_t g_maze;
 
 void SysTick_Handler(void);
 void SysTick_Handler(void)
@@ -37,6 +40,16 @@ void SysTick_Handler(void)
    PARAMETER PRESETS
    ========================================================== */
 
+static void led_apply_preset_state(void)
+{
+    /* Active-low Red LED: ON = Preset 2 (35% slow fallback), OFF = Preset 1 (45% explore) */
+    if (g_params.active_preset == 2U) {
+        LED_RED_ON();
+    } else {
+        LED_RED_OFF();
+    }
+}
+
 void params_load_preset(uint8_t preset_id)
 {
     if (preset_id == 2U) {
@@ -44,17 +57,19 @@ void params_load_preset(uint8_t preset_id)
         g_params.drive_scale   = PRESET2_DRIVE_SCALE;
         g_params.base_speed    = PRESET2_BASE_SPEED;
         g_params.kp            = PRESET2_KP;
+        g_params.kd            = PRESET2_KD;
+        g_params.d_alpha       = PRESET2_D_ALPHA;
         g_params.motor_enable  = PRESET2_MOTOR_ENABLE;
-        /* Active-low Red LED: ON = Preset 2 (60% fallback), OFF = Preset 1 (100%) */
-        LED_RED_ON();
     } else {
         g_params.active_preset = 1U;
         g_params.drive_scale   = PRESET1_DRIVE_SCALE;
         g_params.base_speed    = PRESET1_BASE_SPEED;
         g_params.kp            = PRESET1_KP;
+        g_params.kd            = PRESET1_KD;
+        g_params.d_alpha       = PRESET1_D_ALPHA;
         g_params.motor_enable  = PRESET1_MOTOR_ENABLE;
-        LED_RED_OFF();
     }
+    led_apply_preset_state();
 }
 
 void params_switch_preset(void)
@@ -80,18 +95,31 @@ void params_init(void)
 extern uint32_t SystemCoreClock;
 #endif
 
-static inline void delay_us_blocking(uint32_t us)
-{
-    SDK_DelayAtLeastUs(us, SystemCoreClock);
-}
-
 static inline void delay_ms_blocking(uint32_t ms)
 {
     SDK_DelayAtLeastUs(ms * 1000U, SystemCoreClock);
 }
 
+static uint8_t popcount8_u8(uint8_t v)
+{
+    uint8_t c = 0U;
+    while (v != 0U) {
+        c += (uint8_t)(v & 1U);
+        v >>= 1U;
+    }
+    return c;
+}
+
+static const char *maze_mode_tag(const maze_solver_t *m, bool running)
+{
+    if (m->run_mode == (uint8_t)MAZE_MODE_RUN2_SPEED) {
+        return running ? "R2" : (m->has_solved_path ? "R2*" : "R2");
+    }
+    return "R1";
+}
+
 /* ==========================================================
-   SENZORI — citirile S10..S17 & pozitie linie
+   SENZORI — citirile S10..S17 & normalizare
    ========================================================== */
 
 static inline uint8_t raw_S10(void) { return (uint8_t)GPIO_PinRead(BOARD_INITPINS_S10_GPIO, BOARD_INITPINS_S10_GPIO_PIN); }
@@ -132,7 +160,7 @@ static uint8_t normalize_sensors(uint8_t raw)
 #if SENSOR_REVERSE_ORDER
     uint8_t rev = 0U;
     for (uint8_t i = 0U; i < 8U; i++) {
-        if (mask & (1U << i)) {
+        if ((mask & (1U << i)) != 0U) {
             rev |= (uint8_t)(1U << (7U - i));
         }
     }
@@ -140,33 +168,6 @@ static uint8_t normalize_sensors(uint8_t raw)
 #endif
 
     return mask;
-}
-
-/* Weighted average across all 8 sensors, centered at 0.0f between sensors 4 (bit 3) and 5 (bit 4).
- * Negative position = line is to the left; positive position = line is to the right.
- * Returns false when no sensor sees the line (mask == 0x00). */
-static bool compute_line_position(uint8_t norm_mask, float *out_pos)
-{
-    static const float k_weights[8] = {
-        -3.5f, -2.5f, -1.5f, -0.5f, 0.5f, 1.5f, 2.5f, 3.5f
-    };
-
-    float weighted_sum = 0.0f;
-    uint8_t active_count = 0U;
-
-    for (uint8_t i = 0U; i < 8U; i++) {
-        if (norm_mask & (1U << i)) {
-            weighted_sum += k_weights[i];
-            active_count++;
-        }
-    }
-
-    if (active_count == 0U) {
-        return false;
-    }
-
-    *out_pos = weighted_sum / (float)active_count;
-    return true;
 }
 
 void binprintf(uint8_t v);
@@ -205,29 +206,29 @@ int main(void)
 
     params_init();
     buttons_init();
+    log_init();
+    telemetry_init();
+    maze_init(&g_maze, g_params.base_speed, g_params.kp, g_params.kd, g_params.d_alpha);
 
     /* Brief warm-up while motors remain actively braked */
     delay_ms_blocking(100);
 
 #if DEBUG_LF
-    PRINTF("Line Follower ready (IDLE). Short-click SW2 to run, hold 1s to toggle Preset 1/2.\r\n");
+    PRINTF("Maze RHR + ESP-NOW ready (IDLE). Short-click SW2 to run, hold 1s for Preset, 3s to clear path.\r\n");
 #endif
 
-    /* P-only PID state (Ki = 0, Kd = 0 for initial Kp tuning) */
-    pid_struct line_pid;
-    pid_init(&line_pid,
-             g_params.kp,
-             0.0f,
-             0.0f,
-             g_params.base_speed - LINE_MIN_INNER_SPEED,
-             LINE_PID_D_ALPHA);
+    uint32_t run_ticks          = 0U;
+    uint32_t uptime_ms          = 0U;
+    uint32_t idle_ticks         = 0U;
+    uint8_t  log_div            = 0U;
+    uint8_t  btn_div            = 0U;
+    uint16_t finish_blink_ticks = 0U;
 
-    float    last_valid_pos  = 0.0f;
-    uint16_t lost_line_ticks = 0U;
-    uint8_t  btn_div         = 0U;
-#if DEBUG_LF
-    uint8_t  idle_print_div  = 0U;
-#endif
+    /* Live line-sensor & maze diagnostics trackers for ESP-NOW */
+    uint8_t  prev_raw_mask      = read_sensors();
+    uint16_t sensor_flicker_cnt = 0U;
+    uint8_t  prev_maze_state    = (uint8_t)MAZE_STATE_FOLLOW;
+    uint16_t prev_event_total   = 0U;
 
     /* 500 Hz deterministic control loop (2 ms tick) */
     SysTick_Config(SystemCoreClock / CONTROL_LOOP_HZ);
@@ -237,117 +238,293 @@ int main(void)
         if (g_tickFlag)
         {
             g_tickFlag = false;
+            uptime_ms += (1000U / CONTROL_LOOP_HZ);
 
-            /* Poll SW2 at 50 Hz (every 10th tick) so debounce (60 ms) & hold (1.0 s) stay exact */
+            /* Poll SW2 at 50 Hz (every 10th tick) so debounce (60 ms), hold (1 s), long-hold (3 s) stay exact */
+            bool sw2_stop      = false;
+            bool sw2_start     = false;
+            bool sw2_hold      = false;
+            bool sw2_long_hold = false;
+
             if (++btn_div >= BUTTON_POLL_DIVIDER) {
                 btn_div = 0U;
                 button_event_t btn_evt = button_update();
 
                 if (g_params.state == STATE_RUNNING) {
                     if (btn_evt == BUTTON_EVT_PRESS) {
-                        g_params.state = STATE_IDLE;
-                        HbridgeBrake(&g_hbridge);
-                        button_consume_press();
+                        sw2_stop = true;
                     }
                 } else {
                     if (btn_evt == BUTTON_EVT_SHORT_CLICK) {
-                        pid_init(&line_pid,
-                                 g_params.kp,
-                                 0.0f,
-                                 0.0f,
-                                 g_params.base_speed - LINE_MIN_INNER_SPEED,
-                                 LINE_PID_D_ALPHA);
-                        last_valid_pos  = 0.0f;
-                        lost_line_ticks = 0U;
-                        g_params.state  = STATE_RUNNING;
+                        sw2_start = true;
                     } else if (btn_evt == BUTTON_EVT_HOLD) {
-                        params_switch_preset();
+                        sw2_hold = true;
+                    } else if (btn_evt == BUTTON_EVT_LONG_HOLD) {
+                        sw2_long_hold = true;
                     }
                 }
+            }
+
+            /* Process non-blocking ESP-NOW RX commands (LPUART2 IRQ ring buffer) */
+            telem_actions_t telem_act;
+            telemetry_process_rx(&telem_act);
+
+            /* Arbitrate physical SW2 and remote ESP-NOW commands (strict stop & SW2 priority) */
+            telem_decision_t dec;
+            telem_arbitrate_tick(g_params.state == STATE_RUNNING,
+                                 sw2_stop,
+                                 sw2_start,
+                                 sw2_hold || sw2_long_hold,
+                                 button_is_pressed() != 0,
+                                 &telem_act,
+                                 &dec);
+
+            if (dec.stop_robot) {
+                g_params.state = STATE_IDLE;
+                HbridgeBrake(&g_hbridge);
+                log_end_run(LOG_STOP_SW2);
+                led_apply_preset_state();
+                telemetry_emit_run_end(run_ticks * (1000U / CONTROL_LOOP_HZ),
+                                       sw2_stop ? "SW2" : "REMOTE_STOP",
+                                       maze_mode_tag(&g_maze, false),
+                                       g_maze.has_solved_path,
+                                       g_maze.event_total,
+                                       g_maze.path,
+                                       g_maze.raw_path);
+            }
+            if (dec.consume_sw2_press) {
+                button_consume_press();
+            }
+
+            if (g_params.state != STATE_RUNNING) {
+                if (sw2_long_hold) {
+                    /* 3 s SW2 hold in IDLE: clear solved path and return to Run 1 Explore */
+                    finish_blink_ticks = 0U;
+                    maze_clear_solved_path(&g_maze);
+                    params_load_preset(1U);
+                    telemetry_emit_run_end(uptime_ms, "PATH_CLEARED", "R1", false, 0U, "", "");
+                } else if (dec.switch_preset) {
+                    finish_blink_ticks = 0U;
+                    params_switch_preset();
+                } else if (dec.load_preset != 0U) {
+                    finish_blink_ticks = 0U;
+                    params_load_preset(dec.load_preset);
+                }
+            }
+
+            if (dec.remote_start_blocked) {
+                (void)telemetry_send_line("OK st=IDLE\n", 11U);
+            }
+
+            if (dec.start_robot) {
+                finish_blink_ticks = 0U;
+                led_apply_preset_state();
+                run_ticks          = 0U;
+                log_div            = 0U;
+                sensor_flicker_cnt = 0U;
+
+                if (g_maze.has_solved_path) {
+                    /* Automatic Run 2: Maximum-Speed Replay of optimized shortest path */
+                    maze_start_run2(&g_maze, g_params.active_preset, g_params.d_alpha);
+                    log_start_run((uint8_t)MAZE_MODE_RUN2_SPEED,
+                                  g_params.active_preset,
+                                  g_maze.run2_entry_speed,
+                                  g_maze.pid.kp,
+                                  g_maze.pid.kd);
+                } else {
+                    /* Run 1: Classic Right-Hand Rule exploration & online optimization */
+                    maze_start_run1(&g_maze, g_params.base_speed, g_params.kp, g_params.kd, g_params.d_alpha);
+                    log_start_run((uint8_t)MAZE_MODE_RUN1_EXPLORE,
+                                  g_params.active_preset,
+                                  g_params.base_speed,
+                                  g_params.kp,
+                                  g_params.kd);
+                }
+                prev_maze_state  = (uint8_t)g_maze.state;
+                prev_event_total = g_maze.event_total;
+                g_params.state   = STATE_RUNNING;
+            }
+
+            /* Sample raw & normalized line sensors every tick (tracks comparator flicker in IDLE & RUN) */
+            uint8_t raw_mask  = read_sensors();
+            uint8_t norm_mask = normalize_sensors(raw_mask);
+            uint8_t bit_cnt   = popcount8_u8(norm_mask);
+
+            if (raw_mask != prev_raw_mask) {
+                if (sensor_flicker_cnt < 65535U) {
+                    sensor_flicker_cnt++;
+                }
+                prev_raw_mask = raw_mask;
             }
 
             if (g_params.state != STATE_RUNNING) {
                 HbridgeBrake(&g_hbridge);
-                reset_pid_state(&line_pid);
-                last_valid_pos  = 0.0f;
-                lost_line_ticks = 0U;
+                idle_ticks++;
 
-#if DEBUG_LF
-                /* Strictly IDLE-only 5 Hz sensor check for verifying polarity & bit order */
-                if (++idle_print_div >= 100U) {
-                    idle_print_div = 0U;
-                    uint8_t raw  = read_sensors();
-                    uint8_t norm = normalize_sensors(raw);
-                    float   pos  = 0.0f;
-                    bool    seen = compute_line_position(norm, &pos);
-
-                    PRINTF("P%u RAW=", (unsigned)g_params.active_preset);
-                    binprintf(raw);
-                    PRINTF(" NORM=");
-                    binprintf(norm);
-                    if (seen) {
-                        print_double(" POS=", pos);
+                /* Non-blocking LED_RED status:
+                 *   1) 3-blink celebration right after finishing Run 1 or Run 2
+                 *   2) When Run 2 is ARMED (has_solved_path):
+                 *        Preset 1 (Max Speed):  slow single heartbeat (150 ms ON / 650 ms OFF)
+                 *        Preset 2 (Fast-Safe):  double-blink heartbeat (100 ON / 100 OFF / 100 ON / 500 OFF)
+                 *   3) When in Run 1 Explore:   solid OFF (Preset 1) or solid ON (Preset 2) */
+                if (finish_blink_ticks > 0U) {
+                    finish_blink_ticks--;
+                    if (finish_blink_ticks == 0U) {
+                        led_apply_preset_state();
+                    } else if (((finish_blink_ticks / 50U) & 1U) != 0U) {
+                        LED_RED_ON();
                     } else {
-                        PRINTF(" POS=LOST\r\n");
+                        LED_RED_OFF();
                     }
+                } else if (g_maze.has_solved_path) {
+                    uint32_t phase = idle_ticks % 400U; /* 800 ms cycle @ 500 Hz */
+                    if (g_params.active_preset == 2U) {
+                        if ((phase < 50U) || ((phase >= 100U) && (phase < 150U))) {
+                            LED_RED_ON();
+                        } else {
+                            LED_RED_OFF();
+                        }
+                    } else {
+                        if (phase < 75U) {
+                            LED_RED_ON();
+                        } else {
+                            LED_RED_OFF();
+                        }
+                    }
+                } else {
+                    led_apply_preset_state();
                 }
-#endif
+
+                float live_pos  = 0.0f;
+                bool  live_seen = maze_compute_line_position(norm_mask, &live_pos);
+
+                /* Stream live bench sensor telemetry over ESP-NOW even in IDLE */
+                if (telemetry_emit_maze_tick(uptime_ms,
+                                             maze_mode_tag(&g_maze, false),
+                                             "IDLE",
+                                             raw_mask,
+                                             norm_mask,
+                                             bit_cnt,
+                                             sensor_flicker_cnt,
+                                             live_seen,
+                                             live_pos,
+                                             g_maze.last_valid_pos,
+                                             0.0f,
+                                             0.0f,
+                                             0.0f)) {
+                    sensor_flicker_cnt = 0U;
+                }
+
+                /* Strictly IDLE-only LPUART4 USB-VCOM listener (CSV / --maze dump) */
+                log_poll_uart(raw_mask, norm_mask, live_seen, live_pos, &g_maze);
                 continue;
             }
 
             /* ---- STATE_RUNNING (500 Hz, zero blocking I/O) ---- */
-            uint8_t norm_mask = normalize_sensors(read_sensors());
-            float line_pos = 0.0f;
+            uint32_t t_ms = run_ticks * (1000U / CONTROL_LOOP_HZ);
 
-            if (compute_line_position(norm_mask, &line_pos)) {
-                lost_line_ticks = 0U;
-                last_valid_pos  = line_pos;
-            } else {
-                /* All-white: steer toward last-seen side for ~150 ms, then brake failsafe */
-                lost_line_ticks++;
-                if (lost_line_ticks >= LOST_LINE_FAILSAFE_TICKS) {
-                    g_params.state = STATE_IDLE;
-                    HbridgeBrake(&g_hbridge);
-                    reset_pid_state(&line_pid);
-                    last_valid_pos  = 0.0f;
-                    lost_line_ticks = 0U;
-                    continue;
-                }
+            maze_step_out_t step = maze_step(&g_maze, t_ms, raw_mask, norm_mask);
 
-                if (last_valid_pos > 0.0f) {
-                    line_pos = 3.5f;
-                } else if (last_valid_pos < 0.0f) {
-                    line_pos = -3.5f;
-                } else {
-                    line_pos = 0.0f;
+            /* Instant ESP-NOW line on any FSM state change (never misses 4 ms transitions) */
+            if (step.state != prev_maze_state) {
+                telemetry_emit_state_change(t_ms,
+                                            maze_state_str(prev_maze_state),
+                                            maze_state_str(step.state),
+                                            raw_mask,
+                                            norm_mask,
+                                            bit_cnt,
+                                            g_maze.last_valid_pos,
+                                            g_maze.saw_left,
+                                            g_maze.saw_right);
+                prev_maze_state = step.state;
+            }
+
+            /* Instant ESP-NOW line whenever a junction, dead-end, or finish event is recorded */
+            if (g_maze.event_total != prev_event_total) {
+                prev_event_total = g_maze.event_total;
+                if (g_maze.event_count > 0U) {
+                    const maze_junc_event_t *ev = &g_maze.events[g_maze.event_count - 1U];
+                    telemetry_emit_junction_event((uint16_t)(g_maze.event_count - 1U),
+                                                  ev->t_ms,
+                                                  maze_node_str(ev->node_type),
+                                                  maze_decision_char(ev->decision),
+                                                  ev->cross_ms,
+                                                  ev->raw_mask,
+                                                  ev->norm_mask,
+                                                  g_maze.path,
+                                                  g_maze.raw_path);
                 }
             }
 
-            /* Passing measurement = -line_pos makes error = +line_pos:
-             *   turn_cmd > 0 (line right) -> slow right wheel (turn right)
-             *   turn_cmd < 0 (line left)  -> slow left wheel  (turn left) */
-            float turn_cmd = pid_update(&line_pid, 0.0f, -line_pos, CONTROL_DT_S);
-
-            float speed_left  = g_params.base_speed;
-            float speed_right = g_params.base_speed;
-
-            if (turn_cmd > 0.0f) {
-                speed_right = g_params.base_speed - turn_cmd;
-                if (speed_right < LINE_MIN_INNER_SPEED) {
-                    speed_right = LINE_MIN_INNER_SPEED;
-                }
-            } else if (turn_cmd < 0.0f) {
-                speed_left = g_params.base_speed + turn_cmd;
-                if (speed_left < LINE_MIN_INNER_SPEED) {
-                    speed_left = LINE_MIN_INNER_SPEED;
-                }
-            }
-
-            if (!g_params.motor_enable) {
+            if (step.done_finish) {
                 HbridgeBrake(&g_hbridge);
-            } else {
-                HbridgeSpeed(&g_hbridge, speed_left, speed_right);
+                log_record(t_ms, raw_mask, norm_mask, step.line_seen, step.line_pos,
+                           0.0f, 0.0f, 0.0f, false, step.state);
+                log_end_run(LOG_STOP_FINISH);
+                telemetry_emit_run_end(t_ms,
+                                       "FINISH",
+                                       maze_mode_tag(&g_maze, false),
+                                       g_maze.has_solved_path,
+                                       g_maze.event_total,
+                                       g_maze.path,
+                                       g_maze.raw_path);
+                g_params.state     = STATE_IDLE;
+                finish_blink_ticks = 300U; /* 600 ms = 3 quick blinks @ 500 Hz */
+                continue;
             }
+
+            if (step.done_lost) {
+                HbridgeBrake(&g_hbridge);
+                log_record(t_ms, raw_mask, norm_mask, step.line_seen, step.line_pos,
+                           0.0f, 0.0f, 0.0f, true, step.state);
+                log_end_run(LOG_STOP_LOST_LINE);
+                telemetry_emit_run_end(t_ms,
+                                       "LOST",
+                                       maze_mode_tag(&g_maze, false),
+                                       g_maze.has_solved_path,
+                                       g_maze.event_total,
+                                       g_maze.path,
+                                       g_maze.raw_path);
+                g_params.state = STATE_IDLE;
+                led_apply_preset_state();
+                continue;
+            }
+
+            float cmd_l = step.speed_l;
+            float cmd_r = step.speed_r;
+            if (!g_params.motor_enable || step.brake) {
+                HbridgeBrake(&g_hbridge);
+                cmd_l = 0.0f;
+                cmd_r = 0.0f;
+            } else {
+                HbridgeSpeed(&g_hbridge, cmd_l, cmd_r);
+            }
+
+            /* Periodic non-blocking ESP-NOW live line-sensor + maze telemetry (25 Hz default) */
+            if (telemetry_emit_maze_tick(t_ms,
+                                         maze_mode_tag(&g_maze, true),
+                                         maze_state_str(step.state),
+                                         raw_mask,
+                                         norm_mask,
+                                         bit_cnt,
+                                         sensor_flicker_cnt,
+                                         step.line_seen,
+                                         step.line_pos,
+                                         g_maze.last_valid_pos,
+                                         step.turn_cmd,
+                                         cmd_l,
+                                         cmd_r)) {
+                sensor_flicker_cnt = 0U;
+            }
+
+            /* Record full 250 Hz telemetry into SRAM ring buffer (zero UART calls) */
+            if (++log_div >= LOG_DECIMATE_TICKS) {
+                log_div = 0U;
+                log_record(t_ms, raw_mask, norm_mask, step.line_seen, step.line_pos,
+                           step.turn_cmd, cmd_l, cmd_r, false, step.state);
+            }
+
+            run_ticks++;
         }
     }
 }

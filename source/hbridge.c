@@ -40,17 +40,18 @@ static inline void set_pwm_duty_float(CTIMER_Type *base, ctimer_match_t periodCh
 
 void HbridgeSpeed(Hbridge *h, float speed_left, float speed_right)
 {
-    /* Optional wiring normalization configured in Config.h */
-#if MOTOR_SWAP_LR
-    float tmp = speed_left;
-    speed_left = speed_right;
-    speed_right = tmp;
-#endif
+    /* Optional wiring normalization configured in Config.h.
+     * Invert logical Left/Right FIRST, then swap channels if needed. */
 #if MOTOR_LEFT_INVERT
     speed_left = -speed_left;
 #endif
 #if MOTOR_RIGHT_INVERT
     speed_right = -speed_right;
+#endif
+#if MOTOR_SWAP_LR
+    float tmp = speed_left;
+    speed_left = speed_right;
+    speed_right = tmp;
 #endif
 
     /* Clamp to -100.0f..+100.0f */
@@ -66,13 +67,15 @@ void HbridgeSpeed(Hbridge *h, float speed_left, float speed_right)
     float duty_left, duty_right;
 
     /* Left Motor (Motor 2: IN3 on pwm2Channel/P0_26, IN4 on motor2DirPin/P0_27)
-     * 0.0f commands Active Short Brake (IN3=1, IN4=1) for smooth Slow-Decay transitions. */
+     * 0.0f commands Active Short Brake (IN3=1, IN4=1) for smooth Slow-Decay transitions.
+     * Negative direction (Dir=0) runs in DRV8833 Fast Decay (Coast), which loses low-end
+     * torque to gearbox stiction; lift duty linearly (18%..100%) to match Slow Decay. */
     if (scaled_left > 0.0f) {
         GPIO_PinWrite(h->motor2DirPort, h->motor2DirPin, 1U);
         duty_left = 100.0f - scaled_left;
     } else if (scaled_left < 0.0f) {
         GPIO_PinWrite(h->motor2DirPort, h->motor2DirPin, 0U);
-        duty_left = -scaled_left;
+        duty_left = 18.0f + (0.82f * (-scaled_left));
     } else {
         GPIO_PinWrite(h->motor2DirPort, h->motor2DirPin, 1U);
         duty_left = 100.0f;
@@ -84,7 +87,7 @@ void HbridgeSpeed(Hbridge *h, float speed_left, float speed_right)
         duty_right = 100.0f - scaled_right;
     } else if (scaled_right < 0.0f) {
         GPIO_PinWrite(h->motor1DirPort, h->motor1DirPin, 0U);
-        duty_right = -scaled_right;
+        duty_right = 18.0f + (0.82f * (-scaled_right));
     } else {
         GPIO_PinWrite(h->motor1DirPort, h->motor1DirPin, 1U);
         duty_right = 100.0f;
