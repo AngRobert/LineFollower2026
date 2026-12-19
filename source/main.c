@@ -11,6 +11,7 @@
 #include "Config.h"
 #include "control_theory.h"
 #include "utils.h"
+#include "telemetry.h"
 #include <stdint.h>
 #include <stdbool.h>
 
@@ -44,6 +45,8 @@ void params_load_preset(uint8_t preset_id)
         g_params.drive_scale   = PRESET2_DRIVE_SCALE;
         g_params.base_speed    = PRESET2_BASE_SPEED;
         g_params.kp            = PRESET2_KP;
+        g_params.kd            = PRESET2_KD;
+        g_params.d_alpha       = PRESET2_D_ALPHA;
         g_params.motor_enable  = PRESET2_MOTOR_ENABLE;
         /* Active-low Red LED: ON = Preset 2 (60% fallback), OFF = Preset 1 (100%) */
         LED_RED_ON();
@@ -52,6 +55,8 @@ void params_load_preset(uint8_t preset_id)
         g_params.drive_scale   = PRESET1_DRIVE_SCALE;
         g_params.base_speed    = PRESET1_BASE_SPEED;
         g_params.kp            = PRESET1_KP;
+        g_params.kd            = PRESET1_KD;
+        g_params.d_alpha       = PRESET1_D_ALPHA;
         g_params.motor_enable  = PRESET1_MOTOR_ENABLE;
         LED_RED_OFF();
     }
@@ -179,6 +184,28 @@ void binprintf(uint8_t v)
     }
 }
 
+static void robot_start(pid_struct *line_pid, float *last_valid_pos, uint16_t *lost_line_ticks)
+{
+    pid_init(line_pid,
+             g_params.kp,
+             0.0f,
+             g_params.kd,
+             g_params.base_speed - LINE_MIN_INNER_SPEED,
+             g_params.d_alpha);
+    *last_valid_pos  = 0.0f;
+    *lost_line_ticks = 0U;
+    g_params.state   = STATE_RUNNING;
+}
+
+static void robot_stop(pid_struct *line_pid, float *last_valid_pos, uint16_t *lost_line_ticks)
+{
+    g_params.state = STATE_IDLE;
+    HbridgeBrake(&g_hbridge);
+    reset_pid_state(line_pid);
+    *last_valid_pos  = 0.0f;
+    *lost_line_ticks = 0U;
+}
+
 /* ==========================================================
    MAIN
    ========================================================== */
@@ -205,6 +232,7 @@ int main(void)
 
     params_init();
     buttons_init();
+    telemetry_init();
 
     /* Brief warm-up while motors remain actively braked */
     delay_ms_blocking(100);
@@ -213,18 +241,19 @@ int main(void)
     PRINTF("Line Follower ready (IDLE). Short-click SW2 to run, hold 1s to toggle Preset 1/2.\r\n");
 #endif
 
-    /* P-only PID state (Ki = 0, Kd = 0 for initial Kp tuning) */
+    /* PD PID state (Ki = 0; Kd defaults to 0.0f until tuned remotely or in Config.h) */
     pid_struct line_pid;
     pid_init(&line_pid,
              g_params.kp,
              0.0f,
-             0.0f,
+             g_params.kd,
              g_params.base_speed - LINE_MIN_INNER_SPEED,
-             LINE_PID_D_ALPHA);
+             g_params.d_alpha);
 
     float    last_valid_pos  = 0.0f;
     uint16_t lost_line_ticks = 0U;
     uint8_t  btn_div         = 0U;
+    uint32_t uptime_ms       = 0U;
 #if DEBUG_LF
     uint8_t  idle_print_div  = 0U;
 #endif
@@ -237,33 +266,59 @@ int main(void)
         if (g_tickFlag)
         {
             g_tickFlag = false;
+            uptime_ms += (1000U / CONTROL_LOOP_HZ);
 
             /* Poll SW2 at 50 Hz (every 10th tick) so debounce (60 ms) & hold (1.0 s) stay exact */
+            bool sw2_stop  = false;
+            bool sw2_start = false;
+            bool sw2_hold  = false;
+
             if (++btn_div >= BUTTON_POLL_DIVIDER) {
                 btn_div = 0U;
                 button_event_t btn_evt = button_update();
 
                 if (g_params.state == STATE_RUNNING) {
                     if (btn_evt == BUTTON_EVT_PRESS) {
-                        g_params.state = STATE_IDLE;
-                        HbridgeBrake(&g_hbridge);
-                        button_consume_press();
+                        sw2_stop = true;
                     }
                 } else {
                     if (btn_evt == BUTTON_EVT_SHORT_CLICK) {
-                        pid_init(&line_pid,
-                                 g_params.kp,
-                                 0.0f,
-                                 0.0f,
-                                 g_params.base_speed - LINE_MIN_INNER_SPEED,
-                                 LINE_PID_D_ALPHA);
-                        last_valid_pos  = 0.0f;
-                        lost_line_ticks = 0U;
-                        g_params.state  = STATE_RUNNING;
+                        sw2_start = true;
                     } else if (btn_evt == BUTTON_EVT_HOLD) {
-                        params_switch_preset();
+                        sw2_hold = true;
                     }
                 }
+            }
+
+            telem_actions_t telem_act;
+            telemetry_process_rx(&telem_act);
+
+            /* Apply state transitions with strict stop and physical SW2 priority */
+            telem_decision_t dec;
+            telem_arbitrate_tick(g_params.state == STATE_RUNNING,
+                                 sw2_stop,
+                                 sw2_start,
+                                 sw2_hold,
+                                 button_is_pressed() != 0,
+                                 &telem_act,
+                                 &dec);
+
+            if (dec.stop_robot) {
+                robot_stop(&line_pid, &last_valid_pos, &lost_line_ticks);
+            }
+            if (dec.consume_sw2_press) {
+                button_consume_press();
+            }
+            if (dec.switch_preset) {
+                params_switch_preset();
+            } else if (dec.load_preset != 0U) {
+                params_load_preset(dec.load_preset);
+            }
+            if (dec.remote_start_blocked) {
+                (void)telemetry_send_line("OK st=IDLE\n", 11U);
+            }
+            if (dec.start_robot) {
+                robot_start(&line_pid, &last_valid_pos, &lost_line_ticks);
             }
 
             if (g_params.state != STATE_RUNNING) {
@@ -272,15 +327,17 @@ int main(void)
                 last_valid_pos  = 0.0f;
                 lost_line_ticks = 0U;
 
+                uint8_t raw  = read_sensors();
+                uint8_t norm = normalize_sensors(raw);
+                float   pos  = 0.0f;
+                bool    seen = compute_line_position(norm, &pos);
+
+                telemetry_emit_tick(uptime_ms, norm, seen, pos, 0.0f, 0.0f, 0.0f);
+
 #if DEBUG_LF
                 /* Strictly IDLE-only 5 Hz sensor check for verifying polarity & bit order */
                 if (++idle_print_div >= 100U) {
                     idle_print_div = 0U;
-                    uint8_t raw  = read_sensors();
-                    uint8_t norm = normalize_sensors(raw);
-                    float   pos  = 0.0f;
-                    bool    seen = compute_line_position(norm, &pos);
-
                     PRINTF("P%u RAW=", (unsigned)g_params.active_preset);
                     binprintf(raw);
                     PRINTF(" NORM=");
@@ -298,19 +355,17 @@ int main(void)
             /* ---- STATE_RUNNING (500 Hz, zero blocking I/O) ---- */
             uint8_t norm_mask = normalize_sensors(read_sensors());
             float line_pos = 0.0f;
+            bool line_seen = compute_line_position(norm_mask, &line_pos);
 
-            if (compute_line_position(norm_mask, &line_pos)) {
+            if (line_seen) {
                 lost_line_ticks = 0U;
                 last_valid_pos  = line_pos;
             } else {
                 /* All-white: steer toward last-seen side for ~150 ms, then brake failsafe */
                 lost_line_ticks++;
                 if (lost_line_ticks >= LOST_LINE_FAILSAFE_TICKS) {
-                    g_params.state = STATE_IDLE;
-                    HbridgeBrake(&g_hbridge);
-                    reset_pid_state(&line_pid);
-                    last_valid_pos  = 0.0f;
-                    lost_line_ticks = 0U;
+                    robot_stop(&line_pid, &last_valid_pos, &lost_line_ticks);
+                    telemetry_emit_tick(uptime_ms, norm_mask, false, 0.0f, 0.0f, 0.0f, 0.0f);
                     continue;
                 }
 
@@ -345,8 +400,10 @@ int main(void)
 
             if (!g_params.motor_enable) {
                 HbridgeBrake(&g_hbridge);
+                telemetry_emit_tick(uptime_ms, norm_mask, line_seen, line_pos, turn_cmd, 0.0f, 0.0f);
             } else {
                 HbridgeSpeed(&g_hbridge, speed_left, speed_right);
+                telemetry_emit_tick(uptime_ms, norm_mask, line_seen, line_pos, turn_cmd, speed_left, speed_right);
             }
         }
     }
