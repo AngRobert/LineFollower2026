@@ -13,27 +13,29 @@ static uint8_t popcount8(uint8_t v)
 }
 
 /* Strong branch trigger in FOLLOW:
- * At least 4 of the 5 sensors on that side active, including the outermost bit. */
+ * Require all 4 contiguous sensors on that side active (bits 0..3 for Left, 4..7 for Right)
+ * so disconnected gap patterns (e.g. 11011100 from shadow/adjacent tape) never fire phantom nodes. */
 static inline bool is_left_trigger(uint8_t norm_mask)
 {
-    return ((norm_mask & 0x01U) != 0U) && (popcount8((uint8_t)(norm_mask & 0x1FU)) >= 4U);
+    return (norm_mask & 0x0FU) == 0x0FU;
 }
 
 static inline bool is_right_trigger(uint8_t norm_mask)
 {
-    return ((norm_mask & 0x80U) != 0U) && (popcount8((uint8_t)(norm_mask & 0xF8U)) >= 4U);
+    return (norm_mask & 0xF0U) == 0xF0U;
 }
 
-/* Slightly wider side-branch latch while already crossing a junction in Run 1 JUNC_CROSS,
- * so skewed approaches to T or + junctions reliably latch both left and right edges. */
+/* Contiguous 3-bit outer side-branch latch while already crossing a confirmed junction
+ * in Run 1 JUNC_CROSS: catches skewed T/+ opposite arms (e.g. 0x0F -> 0xE0) while rejecting
+ * non-contiguous gap glitches. */
 static inline bool is_left_latch(uint8_t norm_mask)
 {
-    return ((norm_mask & 0x01U) != 0U) && (popcount8((uint8_t)(norm_mask & 0x0FU)) >= 3U);
+    return (norm_mask & 0x07U) == 0x07U;
 }
 
 static inline bool is_right_latch(uint8_t norm_mask)
 {
-    return ((norm_mask & 0x80U) != 0U) && (popcount8((uint8_t)(norm_mask & 0xF0U)) >= 3U);
+    return (norm_mask & 0xE0U) == 0xE0U;
 }
 
 static int move_to_angle(char mv)
@@ -742,7 +744,7 @@ static maze_step_out_t maze_step_run1(maze_solver_t *m, uint32_t t_ms, uint8_t r
             if (tape_cleared) {
                 m->clear_cnt++;
                 if (m->clear_cnt > (MAZE_JUNCTION_CLEAR_TICKS / 2U)) {
-                    if (norm_mask != 0x00U) {
+                    if ((norm_mask & 0x3CU) != 0U) {
                         m->straight_cnt++;
                     }
                 }
@@ -759,9 +761,9 @@ static maze_step_out_t maze_step_run1(maze_solver_t *m, uint32_t t_ms, uint8_t r
 
             bool nonfin_cap = (m->all_black_cnt < 5U) && (m->state_ticks >= MAZE_JUNCTION_NONFIN_CAP_TICKS);
             if (m->clear_cnt >= MAZE_JUNCTION_CLEAR_TICKS) {
-                /* Must STILL see a straight line at the end of clear_cnt — prevents
-                 * misclassifying a skewed L/R/T corner as SL/SR while staring at 00000000! */
-                bool saw_straight = (norm_mask != 0x00U) && (m->straight_cnt >= 3U);
+                /* Must STILL see an interior straight line (bits 2..5) at the end of clear_cnt —
+                 * prevents misclassifying outer-edge debris (e.g. 10000011) or skewed L/R/T corners as straight. */
+                bool saw_straight = ((norm_mask & 0x3CU) != 0U) && (m->straight_cnt >= 3U);
                 classify_and_decide_run1(m, t_ms, saw_straight, &out);
             } else if (nonfin_cap || (m->state_ticks >= MAZE_JUNCTION_CROSS_TIMEOUT_TICKS)) {
                 if (m->all_black_cnt >= (MAZE_JUNCTION_FINISH_TICKS / 2U)) {
@@ -935,7 +937,9 @@ static maze_step_out_t maze_step_run1(maze_solver_t *m, uint32_t t_ms, uint8_t r
                                              ? MAZE_OUTER_EDGE_HOLD_TICKS : 0U;
                 m->junc_debounce           = 0U;
                 m->dead_end_ticks          = 0U;
-                m->junction_cooldown_ticks = MAZE_JUNCTION_COOLDOWN_TICKS;
+                m->junction_cooldown_ticks = (m->pending_turn == MAZE_DEC_BACK)
+                                             ? MAZE_TURN_B_COOLDOWN_TICKS
+                                             : MAZE_JUNCTION_COOLDOWN_TICKS;
                 m->state                   = MAZE_STATE_FOLLOW;
                 m->state_ticks             = 0U;
             }

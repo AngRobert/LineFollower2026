@@ -10,7 +10,6 @@ static int button_prev_state = 1;
 static int button_debounce_cnt = 0;
 static uint32_t button_hold_cnt = 0;
 static uint8_t button_hold_fired = 0;
-static uint8_t button_long_hold_fired = 0;
 static uint8_t button_press_consumed = 0;
 
 void buttons_init(void)
@@ -40,12 +39,11 @@ void buttons_init(void)
     };
     GPIO_PinInit(GPIO0, 23U, &in_cfg);
 
-    button_prev_state      = 1; /* idles HIGH due to pull-up */
-    button_debounce_cnt    = 0;
-    button_hold_cnt        = 0;
-    button_hold_fired      = 0;
-    button_long_hold_fired = 0;
-    button_press_consumed  = 0;
+    button_prev_state     = 1; /* idles HIGH due to pull-up */
+    button_debounce_cnt   = 0;
+    button_hold_cnt       = 0;
+    button_hold_fired     = 0;
+    button_press_consumed = 0;
 }
 
 button_event_t button_update(void)
@@ -64,7 +62,6 @@ button_event_t button_update(void)
                 /* Falling edge: Button just pressed down */
                 button_hold_cnt = 0;
                 button_hold_fired = 0;
-                button_long_hold_fired = 0;
                 button_press_consumed = 0;
                 event = BUTTON_EVT_PRESS;
             } else if (!was_released && button_raw == 1) {
@@ -74,22 +71,18 @@ button_event_t button_update(void)
                 }
                 button_hold_cnt = 0;
                 button_hold_fired = 0;
-                button_long_hold_fired = 0;
                 button_press_consumed = 0;
             }
         }
     } else {
         button_debounce_cnt = 0;
 
-        /* While stably held in pressed state (0) */
+        /* While stably held in pressed state (0): fire once at BUTTON_CLEAR_HOLD_TICKS (2.5 s) */
         if (button_prev_state == 0) {
             button_hold_cnt++;
-            if (!button_hold_fired && !button_press_consumed && (button_hold_cnt >= BUTTON_HOLD_TICKS)) {
+            if (!button_hold_fired && !button_press_consumed && (button_hold_cnt >= BUTTON_CLEAR_HOLD_TICKS)) {
                 button_hold_fired = 1;
                 event = BUTTON_EVT_HOLD;
-            } else if (!button_long_hold_fired && !button_press_consumed && (button_hold_cnt >= BUTTON_LONG_HOLD_TICKS)) {
-                button_long_hold_fired = 1;
-                event = BUTTON_EVT_LONG_HOLD;
             }
         }
     }

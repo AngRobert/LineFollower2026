@@ -6,9 +6,10 @@
 /* ---- Control Loop & Button Timing ---- */
 #define CONTROL_LOOP_HZ              500U      /* 500 Hz (2 ms) deterministic tick */
 #define CONTROL_DT_S                 (1.0f / (float)CONTROL_LOOP_HZ)
+#define START_DELAY_TICKS            200U      /* 200 ticks @ 500 Hz = 400 ms hand-clear delay after SW2 start */
 #define BUTTON_POLL_DIVIDER          10U       /* 500 Hz / 10 = 50 Hz button_update() */
-#define BUTTON_HOLD_TICKS            50U       /* 50 ticks @ 50 Hz = 1000 ms (toggle Preset 1/2) */
-#define BUTTON_LONG_HOLD_TICKS       150U      /* 150 ticks @ 50 Hz = 3000 ms (clear solved path -> Run 1) */
+#define BUTTON_CLEAR_HOLD_TICKS      125U      /* 125 ticks @ 50 Hz = 2500 ms (hold SW2 to erase Flash & reset to Explore) */
+#define BUTTON_HOLD_TICKS            BUTTON_CLEAR_HOLD_TICKS
 
 /* ---- Hardware Bring-Up Polarity & Wiring Macros (flip 0 <-> 1 if inverted) ---- */
 #define SENSOR_INVERT_POLARITY       0U        /* 0: black tape = 1; 1: black tape = 0 */
@@ -38,7 +39,8 @@
 #define MAZE_JUNCTION_FINISH_TICKS       55U   /* 55 ticks (110 ms) continuous >=7 black sensors -> FINISH pad */
 #define MAZE_JUNCTION_CROSS_TIMEOUT_TICKS 150U /* 150 ticks (300 ms) failsafe cap on JUNC_CROSS (finish pad) */
 #define MAZE_JUNCTION_NONFIN_CAP_TICKS    50U  /* 50 ticks (100 ms) max J_CROSS when not on solid black (prevents crooked drift) */
-#define MAZE_JUNCTION_COOLDOWN_TICKS      45U  /* 45 ticks (90 ms) post-turn blanking (blocks 42 ms turn-exit wobble phantom SL; < 146 ms shortest real stub) */
+#define MAZE_JUNCTION_COOLDOWN_TICKS      25U  /* 25 ticks (50 ms) post-90-deg turn / S blanking (blocks 42 ms wobble, < 146 ms real stub) */
+#define MAZE_TURN_B_COOLDOWN_TICKS        10U  /* 10 ticks (20 ms) post-180-deg TURN_B blanking (180-deg swing lands ~34 ms from T on short stubs!) */
 
 #define MAZE_DEAD_END_CONFIRM_TICKS      8U    /* 8 ticks (16 ms) all-white from interior tracking -> dead end (B) */
 #define MAZE_DEAD_END_CENTER_THRESH      2.2f  /* |smooth_pos| <= 2.2 & no recent outer edge -> dead end; else RECOVER */

@@ -11,6 +11,7 @@
 #include "Config.h"
 #include "control_theory.h"
 #include "maze.h"
+#include "maze_storage.h"
 #include "logger.h"
 #include "telemetry.h"
 #include "utils.h"
@@ -37,13 +38,15 @@ void SysTick_Handler(void)
 }
 
 /* ==========================================================
-   PARAMETER PRESETS
+   PARAMETERS & STATUS LED
    ========================================================== */
 
-static void led_apply_preset_state(void)
+static void led_apply_mode_state(const maze_solver_t *m)
 {
-    /* Active-low Red LED: OFF = Preset 1 (65% fast cruise), ON = Preset 2 (100% full throttle) */
-    if (g_params.active_preset == 2U) {
+    /* Active-low Red LED (PIO0_10, ONLY safe LED):
+     *   OFF = Explore mode (no saved path in Flash -> Run 1)
+     *   ON  = Best-Path mode (solved path saved in Flash -> Run 2) */
+    if ((m != NULL) && m->has_solved_path) {
         LED_RED_ON();
     } else {
         LED_RED_OFF();
@@ -52,6 +55,8 @@ static void led_apply_preset_state(void)
 
 void params_load_preset(uint8_t preset_id)
 {
+    /* Mode/preset switching removed from SW2; keep Preset 1 tuning as default.
+     * Remote ESP-NOW PRESET 1/2 still works if explicitly sent during bench tuning. */
     if (preset_id == 2U) {
         g_params.active_preset = 2U;
         g_params.drive_scale   = PRESET2_DRIVE_SCALE;
@@ -69,16 +74,12 @@ void params_load_preset(uint8_t preset_id)
         g_params.d_alpha       = PRESET1_D_ALPHA;
         g_params.motor_enable  = PRESET1_MOTOR_ENABLE;
     }
-    led_apply_preset_state();
 }
 
 void params_switch_preset(void)
 {
-    if (g_params.active_preset == 1U) {
-        params_load_preset(2U);
-    } else {
-        params_load_preset(1U);
-    }
+    /* Mode switch intentionally disabled: always stay on Preset 1 */
+    params_load_preset(1U);
 }
 
 void params_init(void)
@@ -210,19 +211,34 @@ int main(void)
     telemetry_init();
     maze_init(&g_maze, g_params.base_speed, g_params.kp, g_params.kd, g_params.d_alpha);
 
+    /* Initialize persistent Bank-1 Flash storage and restore best path if flag == true */
+    bool flash_ok     = maze_storage_init();
+    bool flash_loaded = flash_ok ? maze_storage_load(&g_maze) : false;
+    led_apply_mode_state(&g_maze);
+
     /* Brief warm-up while motors remain actively braked */
     delay_ms_blocking(100);
 
+    /* Announce boot mode over ESP-NOW (R2* = loaded from Flash, R1 = blank Explore) */
+    telemetry_emit_run_end(0U,
+                           flash_loaded ? "BOOT_FLASH_OK" : (flash_ok ? "BOOT_EXPLORE" : "BOOT_FLASH_ERR"),
+                           maze_mode_tag(&g_maze, false),
+                           g_maze.has_solved_path,
+                           0U,
+                           g_maze.path,
+                           g_maze.raw_path);
+
 #if DEBUG_LF
-    PRINTF("Maze RHR + ESP-NOW ready (IDLE). Short-click SW2 to run, hold 1s for Preset, 3s to clear path.\r\n");
+    PRINTF("Maze ready (IDLE). Short-click SW2 to run, hold 2.5s to erase Flash & reset to Explore.\r\n");
 #endif
 
     uint32_t run_ticks          = 0U;
     uint32_t uptime_ms          = 0U;
-    uint32_t idle_ticks         = 0U;
     uint8_t  log_div            = 0U;
     uint8_t  btn_div            = 0U;
     uint16_t finish_blink_ticks = 0U;
+    uint16_t erase_blink_ticks  = 0U;
+    uint16_t start_delay_ticks  = 0U;
 
     /* Live line-sensor & maze diagnostics trackers for ESP-NOW */
     uint8_t  prev_raw_mask      = read_sensors();
@@ -240,11 +256,13 @@ int main(void)
             g_tickFlag = false;
             uptime_ms += (1000U / CONTROL_LOOP_HZ);
 
-            /* Poll SW2 at 50 Hz (every 10th tick) so debounce (60 ms), hold (1 s), long-hold (3 s) stay exact */
-            bool sw2_stop      = false;
-            bool sw2_start     = false;
-            bool sw2_hold      = false;
-            bool sw2_long_hold = false;
+            /* Poll SW2 at 50 Hz (every 10th tick):
+             *   - While RUNNING: press -> instant emergency brake (keeps saved Flash path)
+             *   - In IDLE:       short click -> Start (Explore if flag==false, Best Path if flag==true)
+             *                    hold 2.5 s  -> Erase Flash & reset flag=false (Explore) */
+            bool sw2_stop       = false;
+            bool sw2_start      = false;
+            bool sw2_clear_hold = false;
 
             if (++btn_div >= BUTTON_POLL_DIVIDER) {
                 btn_div = 0U;
@@ -258,9 +276,7 @@ int main(void)
                     if (btn_evt == BUTTON_EVT_SHORT_CLICK) {
                         sw2_start = true;
                     } else if (btn_evt == BUTTON_EVT_HOLD) {
-                        sw2_hold = true;
-                    } else if (btn_evt == BUTTON_EVT_LONG_HOLD) {
-                        sw2_long_hold = true;
+                        sw2_clear_hold = true;
                     }
                 }
             }
@@ -269,21 +285,22 @@ int main(void)
             telem_actions_t telem_act;
             telemetry_process_rx(&telem_act);
 
-            /* Arbitrate physical SW2 and remote ESP-NOW commands (strict stop & SW2 priority) */
+            /* Arbitrate physical SW2 and remote ESP-NOW commands (no SW2 preset mode switching) */
             telem_decision_t dec;
             telem_arbitrate_tick(g_params.state == STATE_RUNNING,
                                  sw2_stop,
                                  sw2_start,
-                                 sw2_hold || sw2_long_hold,
+                                 false,
                                  button_is_pressed() != 0,
                                  &telem_act,
                                  &dec);
 
             if (dec.stop_robot) {
-                g_params.state = STATE_IDLE;
+                g_params.state    = STATE_IDLE;
+                start_delay_ticks = 0U;
                 HbridgeBrake(&g_hbridge);
                 log_end_run(LOG_STOP_SW2);
-                led_apply_preset_state();
+                led_apply_mode_state(&g_maze);
                 telemetry_emit_run_end(run_ticks * (1000U / CONTROL_LOOP_HZ),
                                        sw2_stop ? "SW2" : "REMOTE_STOP",
                                        maze_mode_tag(&g_maze, false),
@@ -297,17 +314,21 @@ int main(void)
             }
 
             if (g_params.state != STATE_RUNNING) {
-                if (sw2_long_hold) {
-                    /* 3 s SW2 hold in IDLE: clear solved path and return to Run 1 Explore */
+                if (sw2_clear_hold) {
+                    /* 2.5 s SW2 hold in IDLE: erase persistent Flash and reset flag -> Explore (Run 1) */
+                    HbridgeBrake(&g_hbridge);
                     finish_blink_ticks = 0U;
                     maze_clear_solved_path(&g_maze);
-                    params_load_preset(1U);
-                    telemetry_emit_run_end(uptime_ms, "PATH_CLEARED", "R1", false, 0U, "", "");
-                } else if (dec.switch_preset) {
-                    finish_blink_ticks = 0U;
-                    params_switch_preset();
+                    bool erased = maze_storage_erase();
+                    erase_blink_ticks = 250U; /* 500 ms = 5 rapid blinks confirming Flash erase */
+                    telemetry_emit_run_end(uptime_ms,
+                                           erased ? "FLASH_ERASED" : "FLASH_ERASE_ERR",
+                                           "R1",
+                                           false,
+                                           0U,
+                                           "",
+                                           "");
                 } else if (dec.load_preset != 0U) {
-                    finish_blink_ticks = 0U;
                     params_load_preset(dec.load_preset);
                 }
             }
@@ -318,13 +339,14 @@ int main(void)
 
             if (dec.start_robot) {
                 finish_blink_ticks = 0U;
-                led_apply_preset_state();
+                erase_blink_ticks  = 0U;
+                led_apply_mode_state(&g_maze);
                 run_ticks          = 0U;
                 log_div            = 0U;
                 sensor_flicker_cnt = 0U;
 
                 if (g_maze.has_solved_path) {
-                    /* Automatic Run 2: Maximum-Speed Replay of optimized shortest path */
+                    /* Persistent flag == true -> Run 2: Best-Path Speed Replay */
                     maze_start_run2(&g_maze, g_params.active_preset, g_params.d_alpha);
                     log_start_run((uint8_t)MAZE_MODE_RUN2_SPEED,
                                   g_params.active_preset,
@@ -332,7 +354,7 @@ int main(void)
                                   g_maze.pid.kp,
                                   g_maze.pid.kd);
                 } else {
-                    /* Run 1: Classic Right-Hand Rule exploration & online optimization */
+                    /* Persistent flag == false -> Run 1: Explore & Map */
                     maze_start_run1(&g_maze, g_params.base_speed, g_params.kp, g_params.kd, g_params.d_alpha);
                     log_start_run((uint8_t)MAZE_MODE_RUN1_EXPLORE,
                                   g_params.active_preset,
@@ -340,9 +362,10 @@ int main(void)
                                   g_params.kp,
                                   g_params.kd);
                 }
-                prev_maze_state  = (uint8_t)g_maze.state;
-                prev_event_total = g_maze.event_total;
-                g_params.state   = STATE_RUNNING;
+                prev_maze_state   = (uint8_t)g_maze.state;
+                prev_event_total  = g_maze.event_total;
+                start_delay_ticks = START_DELAY_TICKS;
+                g_params.state    = STATE_RUNNING;
             }
 
             /* Sample raw & normalized line sensors every tick (tracks comparator flicker in IDLE & RUN) */
@@ -359,40 +382,32 @@ int main(void)
 
             if (g_params.state != STATE_RUNNING) {
                 HbridgeBrake(&g_hbridge);
-                idle_ticks++;
 
-                /* Non-blocking LED_RED status:
-                 *   1) 3-blink celebration right after finishing Run 1 or Run 2
-                 *   2) When Run 2 is ARMED (has_solved_path):
-                 *        Preset 1 (Fast Clean 70-100%): slow single heartbeat (150 ms ON / 650 ms OFF)
-                 *        Preset 2 (Full-Send 85-100%):  double-blink heartbeat (100 ON / 100 OFF / 100 ON / 500 OFF)
-                 *   3) When in Run 1 Explore:   solid OFF (Preset 1: 65%) or solid ON (Preset 2: 100%) */
-                if (finish_blink_ticks > 0U) {
+                /* Non-blocking LED_RED status (PIO0_10, ONLY safe LED):
+                 *   1) 5 rapid blinks (500 ms): persistent Flash just erased -> Explore (OFF)
+                 *   2) 3 blinks (600 ms):       maze finished & saved to Flash -> Best Path (ON)
+                 *   3) Steady IDLE:             SOLID ON  = Best Path in Flash (Run 2 ready)
+                 *                               SOLID OFF = Empty / Explore (Run 1 ready) */
+                if (erase_blink_ticks > 0U) {
+                    erase_blink_ticks--;
+                    if (erase_blink_ticks == 0U) {
+                        led_apply_mode_state(&g_maze);
+                    } else if (((erase_blink_ticks / 25U) & 1U) != 0U) {
+                        LED_RED_ON();
+                    } else {
+                        LED_RED_OFF();
+                    }
+                } else if (finish_blink_ticks > 0U) {
                     finish_blink_ticks--;
                     if (finish_blink_ticks == 0U) {
-                        led_apply_preset_state();
+                        led_apply_mode_state(&g_maze);
                     } else if (((finish_blink_ticks / 50U) & 1U) != 0U) {
                         LED_RED_ON();
                     } else {
                         LED_RED_OFF();
                     }
-                } else if (g_maze.has_solved_path) {
-                    uint32_t phase = idle_ticks % 400U; /* 800 ms cycle @ 500 Hz */
-                    if (g_params.active_preset == 2U) {
-                        if ((phase < 50U) || ((phase >= 100U) && (phase < 150U))) {
-                            LED_RED_ON();
-                        } else {
-                            LED_RED_OFF();
-                        }
-                    } else {
-                        if (phase < 75U) {
-                            LED_RED_ON();
-                        } else {
-                            LED_RED_OFF();
-                        }
-                    }
                 } else {
-                    led_apply_preset_state();
+                    led_apply_mode_state(&g_maze);
                 }
 
                 float live_pos  = 0.0f;
@@ -421,7 +436,46 @@ int main(void)
             }
 
             /* ---- STATE_RUNNING (500 Hz, zero blocking I/O) ---- */
-            uint32_t t_ms = run_ticks * (1000U / CONTROL_LOOP_HZ);
+            if (start_delay_ticks > 0U) {
+                start_delay_ticks--;
+                HbridgeBrake(&g_hbridge);
+
+                /* Crisp fast LED_RED blink during 400 ms hand-clear launch countdown */
+                if (((start_delay_ticks / 25U) & 1U) != 0U) {
+                    LED_RED_ON();
+                } else {
+                    LED_RED_OFF();
+                }
+
+                float arm_pos  = 0.0f;
+                bool  arm_seen = maze_compute_line_position(norm_mask, &arm_pos);
+                if (telemetry_emit_maze_tick(uptime_ms,
+                                             maze_mode_tag(&g_maze, true),
+                                             "ARM",
+                                             raw_mask,
+                                             norm_mask,
+                                             bit_cnt,
+                                             sensor_flicker_cnt,
+                                             arm_seen,
+                                             arm_pos,
+                                             g_maze.last_valid_pos,
+                                             0.0f,
+                                             0.0f,
+                                             0.0f)) {
+                    sensor_flicker_cnt = 0U;
+                }
+
+                if (start_delay_ticks == 0U) {
+                    led_apply_mode_state(&g_maze);
+                    sensor_flicker_cnt = 0U;
+                    run_ticks          = 0U;
+                    log_div            = 0U;
+                }
+                continue;
+            }
+
+            uint32_t t_ms     = run_ticks * (1000U / CONTROL_LOOP_HZ);
+            bool     was_run1 = (g_maze.run_mode == (uint8_t)MAZE_MODE_RUN1_EXPLORE);
 
             maze_step_out_t step = maze_step(&g_maze, t_ms, raw_mask, norm_mask);
 
@@ -458,17 +512,26 @@ int main(void)
 
             if (step.done_finish) {
                 HbridgeBrake(&g_hbridge);
+                g_params.state = STATE_IDLE;
                 log_record(t_ms, raw_mask, norm_mask, step.line_seen, step.line_pos,
                            0.0f, 0.0f, 0.0f, false, step.state);
                 log_end_run(LOG_STOP_FINISH);
+
+                /* Persist best path to internal Bank-1 Flash ONLY right after Run 1 completes
+                 * (motors are already actively braked and state is IDLE). */
+                const char *stop_tag = "FINISH_R2";
+                if (was_run1) {
+                    bool saved = maze_storage_save(&g_maze);
+                    stop_tag   = saved ? "FINISH_SAVED" : "FINISH_SAVE_ERR";
+                }
+
                 telemetry_emit_run_end(t_ms,
-                                       "FINISH",
+                                       stop_tag,
                                        maze_mode_tag(&g_maze, false),
                                        g_maze.has_solved_path,
                                        g_maze.event_total,
                                        g_maze.path,
                                        g_maze.raw_path);
-                g_params.state     = STATE_IDLE;
                 finish_blink_ticks = 300U; /* 600 ms = 3 quick blinks @ 500 Hz */
                 continue;
             }
@@ -486,7 +549,7 @@ int main(void)
                                        g_maze.path,
                                        g_maze.raw_path);
                 g_params.state = STATE_IDLE;
-                led_apply_preset_state();
+                led_apply_mode_state(&g_maze);
                 continue;
             }
 

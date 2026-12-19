@@ -5,10 +5,9 @@
 
 typedef enum {
     BUTTON_EVT_NONE = 0,
-    BUTTON_EVT_PRESS,        /* Falling edge: button pressed down */
-    BUTTON_EVT_SHORT_CLICK,  /* Button released after short press without hold trigger */
-    BUTTON_EVT_HOLD,         /* Button held continuously for >= BUTTON_HOLD_TICKS (1 s) */
-    BUTTON_EVT_LONG_HOLD     /* Button held continuously for >= BUTTON_LONG_HOLD_TICKS (3 s) */
+    BUTTON_EVT_PRESS,        /* Falling edge: button pressed down (emergency stop while running) */
+    BUTTON_EVT_SHORT_CLICK,  /* Released before hold threshold (start Explore or Best-Path run) */
+    BUTTON_EVT_HOLD          /* Held continuously >= BUTTON_CLEAR_HOLD_TICKS (erase Flash & reset to Explore) */
 } button_event_t;
 
 void buttons_init(void);
