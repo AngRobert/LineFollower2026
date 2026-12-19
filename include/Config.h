@@ -33,36 +33,41 @@
 
 #define MAZE_JUNCTION_DEBOUNCE_TICKS     2U    /* 2 ticks (4 ms) consecutive branch signature to enter JUNC_CROSS */
 #define MAZE_JUNCTION_CREEP_SPEED        28.0f /* Steady slow forward speed (%) while classifying & centering on junction */
-#define MAZE_JUNCTION_CLEAR_TICKS        8U    /* 8 ticks (16 ms) after both outer edges clear horizontal tape */
-#define MAZE_JUNCTION_CENTER_TICKS       35U   /* Nominal centering ticks (scaled dynamically by base_speed in maze.c) */
+#define MAZE_JUNCTION_CLEAR_TICKS        10U   /* 10 ticks (20 ms) after both outer edges clear horizontal tape */
+#define MAZE_JUNCTION_CENTER_TICKS       22U   /* Nominal short-seg centering ticks @ 65% (scaled by speed & cruise momentum in maze.c) */
 #define MAZE_JUNCTION_FINISH_TICKS       55U   /* 55 ticks (110 ms) continuous >=7 black sensors -> FINISH pad */
 #define MAZE_JUNCTION_CROSS_TIMEOUT_TICKS 150U /* 150 ticks (300 ms) failsafe cap on JUNC_CROSS (finish pad) */
 #define MAZE_JUNCTION_NONFIN_CAP_TICKS    50U  /* 50 ticks (100 ms) max J_CROSS when not on solid black (prevents crooked drift) */
-#define MAZE_JUNCTION_COOLDOWN_TICKS      20U  /* 20 ticks (40 ms) post-turn blanking (short enough for tight stubs @ 100%) */
+#define MAZE_JUNCTION_COOLDOWN_TICKS      45U  /* 45 ticks (90 ms) post-turn blanking (blocks 42 ms turn-exit wobble phantom SL; < 146 ms shortest real stub) */
 
 #define MAZE_DEAD_END_CONFIRM_TICKS      8U    /* 8 ticks (16 ms) all-white from interior tracking -> dead end (B) */
 #define MAZE_DEAD_END_CENTER_THRESH      2.2f  /* |smooth_pos| <= 2.2 & no recent outer edge -> dead end; else RECOVER */
 #define MAZE_OUTER_EDGE_HOLD_TICKS       25U   /* 25 ticks (50 ms) memory of outermost sensor (bit 0/7) for overshoot check */
 
-#define MAZE_TURN_PRE_BRAKE_TICKS        25U   /* 25 ticks (50 ms) total pre-turn stop (reverse pulse + active short brake) */
-#define MAZE_TURN_PRE_REV_TICKS          6U    /* 6 ticks (12 ms) forward-kill reverse pulse to arrest slide at 65-100% */
-#define MAZE_TURN_PRE_REV_SPEED          28.0f /* Reverse pulse (%) during first phase of PRE_BRAKE */
+#define MAZE_TURN_PRE_BRAKE_TICKS        45U   /* 45 ticks (90 ms) total pre-turn stop (strong reverse arrest + active short brake) */
+#define MAZE_TURN_PRE_REV_TICKS          12U   /* 12 ticks (24 ms) forward-kill reverse arrest (stops terminal-velocity 800 ms straights dead on node) */
+#define MAZE_TURN_PRE_REV_SPEED          65.0f /* Reverse pulse (%) in 1 kHz Fast Decay during first phase of PRE_BRAKE */
 #define MAZE_TURN_POST_BRAKE_TICKS       24U   /* 24 ticks (48 ms) total post-turn settle (counter-torque + short brake) */
-#define MAZE_TURN_POST_REV_TICKS         10U   /* Up to 10 active ticks (20 ms) of counter-torque (counted only inside +-1.5) */
-#define MAZE_TURN_POST_REV_SPEED         40.0f /* Counter-torque arrest strength (%) for symmetric Slow/Fast decay turns */
-#define MAZE_TURN_SPEED                  60.0f /* In-place spin speed (%) while sweeping toward 90-deg branch */
-#define MAZE_TURN_180_SPEED              62.0f /* Initial fast spin speed (%) for first ~120 deg of 180-deg U-turn */
+#define MAZE_TURN_POST_REV_TICKS         12U   /* Up to 12 active ticks (24 ms) of counter-torque (counted only inside +-2.0) */
+#define MAZE_TURN_POST_REV_SPEED         48.0f /* Counter-torque arrest strength (%) for symmetric Slow/Fast decay turns */
+#define MAZE_TURN_SPEED                  52.0f /* Outer/forward wheel (%) in Slow Decay during 90-deg spin */
+#define MAZE_TURN_INNER_SPEED            -68.0f /* Inner/reverse wheel (%) in 1 kHz Fast Decay: matches Slow-Decay torque -> zero forward walk! */
+#define MAZE_TURN_180_SPEED              54.0f /* Initial fast outer wheel (%) for first ~120 deg of 180-deg U-turn */
+#define MAZE_TURN_180_INNER_SPEED        -70.0f /* Initial fast inner wheel (%) in Fast Decay for zero-walk 180-deg spin */
 #define MAZE_TURN_180_DECEL_TICKS        160U  /* 160 ticks (320 ms) before stepping 180-deg spin down for clean capture */
-#define MAZE_TURN_180_APPROACH_SPEED     42.0f /* Controlled approach speed (%) for final ~60 deg of 180-deg U-turn */
-#define MAZE_TURN_CAPTURE_SPEED          24.0f /* Slow capture speed (%) once outer sensor spots incoming branch */
+#define MAZE_TURN_180_APPROACH_SPEED     36.0f /* Controlled approach outer wheel (%) for final ~60 deg of 180-deg U-turn */
+#define MAZE_TURN_180_APPROACH_INNER     -48.0f /* Controlled approach inner wheel (%) in Fast Decay */
+#define MAZE_TURN_CAPTURE_SPEED          22.0f /* Slow capture outer wheel (%) once outer sensor spots incoming branch */
+#define MAZE_TURN_CAPTURE_INNER          -30.0f /* Slow capture inner wheel (%) compensating Fast-Decay torque loss */
 #define MAZE_TURN_90_MIN_TICKS           75U   /* 75 ticks (150 ms, ~45 deg) blind window in TURN_R/L (real 90 deg = 220-350 ms) */
 #define MAZE_TURN_180_MIN_TICKS          200U  /* 200 ticks (400 ms, ~120 deg) blind window in TURN_B (ignores 90-deg bars; real 180 = 580-760 ms) */
 #define MAZE_TURN_TIMEOUT_TICKS          750U  /* 750 ticks (1500 ms) failsafe timeout if no line found during spin */
-#define MAZE_RECOVER_SPEED               45.0f /* Controlled spin-back speed (%) during outer-sensor overshoot recovery */
+#define MAZE_RECOVER_SPEED               40.0f /* Controlled spin-back outer wheel (%) during outer-sensor overshoot recovery */
+#define MAZE_RECOVER_INNER_SPEED         -54.0f /* Controlled spin-back inner wheel (%) in Fast Decay -> zero forward walk */
 
 /* ---- Run 2 Maximum-Speed Replay Constants ---- */
 #define RUN2_REF_SPEED                   45.0f /* Normalization speed (%) for Run 1 segment durations */
-#define RUN2_SEG_MED_MS                  450U  /* >= 450 ms @ 45% (~18 cm) = Medium straight */
+#define RUN2_SEG_MED_MS                  550U  /* >= 550 ms @ 45% (~22 cm) = Medium straight (keeps + -> SR @ 465 ms controlled) */
 #define RUN2_SEG_LONG_MS                 850U  /* >= 850 ms @ 45% (~34 cm) = Long straight (full boost) */
 #define RUN2_SEG_SHORT_FINISH_MS         250U  /* >= 250 ms final straight -> full throttle into FINISH pad */
 #define RUN2_MED_BOOST_FRAC              0.35f /* Boost for 35% of projected time on Medium straights */
@@ -74,41 +79,44 @@
 #define RUN2_EXIT_START_SPEED            45.0f /* Initial forward speed (%) coming out of a turn */
 
 #define RUN2_NODE_DEBOUNCE_TICKS         2U    /* 2 ticks (4 ms) fast node confirmation */
-#define RUN2_CENTER_TICKS                15U   /* 15 ticks (30 ms) fast advance to place wheel axle on intersection */
-#define RUN2_CENTER_SPEED                45.0f /* Fast centering creep (%) before reverse-brake arrest */
-#define RUN2_PRE_BRAKE_TICKS             16U   /* 16 ticks (32 ms) total pre-turn stop (reverse kick + active short brake) */
-#define RUN2_PRE_REV_TICKS               8U    /* 8 ticks (16 ms) reverse-torque kick to kill 60-68% entry slide */
-#define RUN2_PRE_REV_SPEED               45.0f /* Reverse-torque kick strength (%) in Run 2 PRE_BRAKE */
-#define RUN2_POST_BRAKE_TICKS            20U   /* 20 ticks (40 ms) total Run 2 post-turn settle */
-#define RUN2_POST_REV_TICKS              10U   /* Up to 10 active ticks (20 ms) velocity-aware counter-torque in Run 2 */
-#define RUN2_POST_REV_SPEED              45.0f /* Counter-torque arrest strength (%) for 68-74% Run 2 in-place turns */
-#define RUN2_PIVOT_MIN_TICKS             65U   /* 65 ticks (130 ms, ~45 deg) blind window in Run 2 turns */
-#define RUN2_TURN_COOLDOWN_TICKS         20U   /* 20 ticks (40 ms) post-turn blanking */
+#define RUN2_CENTER_TICKS                0U    /* 0 ticks: brake immediately; natural stopping distance centers axle on node! */
+#define RUN2_CENTER_SPEED                32.0f /* Optional centering creep (%) when RUN2_CENTER_TICKS > 0 */
+#define RUN2_PRE_BRAKE_TICKS             50U   /* 50 ticks (100 ms) full stop before spin (kills forward slide completely!) */
+#define RUN2_PRE_REV_TICKS               14U   /* 14 ticks (28 ms) strong reverse arrest (-75% = ~80% Fast-Decay duty) */
+#define RUN2_PRE_REV_SPEED               75.0f /* Reverse-torque arrest (%) in Run 2 PRE_BRAKE */
+#define RUN2_POST_BRAKE_TICKS            22U   /* 22 ticks (44 ms) total Run 2 post-turn settle */
+#define RUN2_POST_REV_TICKS              12U   /* Up to 12 active ticks (24 ms) velocity-aware counter-torque in Run 2 */
+#define RUN2_POST_REV_SPEED              50.0f /* Counter-torque arrest strength (%) for true in-place Run 2 turns */
+#define RUN2_PIVOT_MIN_TICKS             55U   /* 55 ticks (110 ms, ~35 deg) blind window in Run 2 turns */
+#define RUN2_TURN_COOLDOWN_TICKS         35U   /* 35 ticks (70 ms) post-turn blanking (blocks post-turn wobble phantom triggers) */
 #define RUN2_S_CLEAR_TICKS               4U    /* 4 ticks (8 ms) off outer edges to exit 'S' masking */
 #define RUN2_S_MASK_MAX_TICKS            45U   /* 45 ticks (90 ms) max cap on 'S' outer-sensor masking */
 #define RUN2_S_COOLDOWN_TICKS            25U   /* 25 ticks (50 ms) blanking after clearing 'S' node */
 #define RUN2_FINISH_TICKS                8U    /* 8 ticks (16 ms) >=6 black sensors after last turn -> FINISH */
-#define RUN2_RECOVER_SPEED               45.0f /* Controlled spin-back speed (%) in Run 2 */
+#define RUN2_RECOVER_SPEED               40.0f /* Controlled spin-back outer wheel (%) in Run 2 */
+#define RUN2_RECOVER_INNER_SPEED         -54.0f /* Controlled spin-back inner wheel (%) in Fast Decay -> zero forward walk */
 
-/* Run 2 Preset 1 (Slow heartbeat LED_RED): Fast Clean Replay (100% straights, repeatable 60% corners) */
-#define RUN2_P1_ENTRY_SPEED              60.0f /* Repeatable junction-entry speed (%) before turns */
+/* Run 2 Preset 1 (Slow heartbeat LED_RED): Fast Clean Replay (100% straights, dead-stop 52% corners) */
+#define RUN2_P1_ENTRY_SPEED              52.0f /* Repeatable junction-entry speed (%) (-25% braking distance vs 60%) */
 #define RUN2_P1_MED_BOOST_SPEED          85.0f /* Burst speed (%) on Medium straights */
 #define RUN2_P1_STRAIGHT_S_SPEED         95.0f /* Speed (%) blasting straight through open 'S' nodes */
 #define RUN2_P1_BOOST_SPEED              100.0f /* Full throttle (%) on Long straights & finish dash */
-#define RUN2_P1_PIVOT_OUTER_SPEED        68.0f /* Outer wheel (%) during fast in-place counter-rotating turn */
-#define RUN2_P1_PIVOT_INNER_SPEED        -68.0f /* Inner wheel (%) = counter-rotate -> zero forward arc past T! */
-#define RUN2_P1_PIVOT_CAPTURE_SPEED      24.0f /* Slow capture speed (%) once outer sensor spots branch */
+#define RUN2_P1_PIVOT_OUTER_SPEED        54.0f /* Outer wheel (%) in Slow Decay */
+#define RUN2_P1_PIVOT_INNER_SPEED        -72.0f /* Inner wheel (%) in 1 kHz Fast Decay: matches Slow-Decay torque -> zero forward walk! */
+#define RUN2_P1_PIVOT_CAPTURE_SPEED      22.0f /* Slow outer capture speed (%) once leading sensor spots branch */
+#define RUN2_P1_PIVOT_CAPTURE_INNER      -30.0f /* Slow inner capture speed (%) compensating Fast-Decay torque loss */
 #define RUN2_P1_KP                       30.0f
 #define RUN2_P1_KD                       0.55f
 
 /* Run 2 Preset 2 (Double-blink LED_RED): Full-Send Replay (hold SW2 1 s in IDLE) */
-#define RUN2_P2_ENTRY_SPEED              68.0f
+#define RUN2_P2_ENTRY_SPEED              58.0f
 #define RUN2_P2_MED_BOOST_SPEED          92.0f
 #define RUN2_P2_STRAIGHT_S_SPEED         100.0f
 #define RUN2_P2_BOOST_SPEED              100.0f
-#define RUN2_P2_PIVOT_OUTER_SPEED        74.0f
-#define RUN2_P2_PIVOT_INNER_SPEED        -74.0f
-#define RUN2_P2_PIVOT_CAPTURE_SPEED      26.0f
+#define RUN2_P2_PIVOT_OUTER_SPEED        60.0f
+#define RUN2_P2_PIVOT_INNER_SPEED        -78.0f
+#define RUN2_P2_PIVOT_CAPTURE_SPEED      24.0f
+#define RUN2_P2_PIVOT_CAPTURE_INNER      -32.0f
 #define RUN2_P2_KP                       34.0f
 #define RUN2_P2_KD                       0.65f
 
