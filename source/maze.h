@@ -112,6 +112,7 @@ typedef struct {
     float             post_best_pos;
     bool              post_has_best_pos;
     bool              post_brake_latched;
+    uint8_t           post_rev_ticks;
 
     /* Stored path (raw exploration history + online simplified shortest path) */
     char              raw_path[MAZE_MAX_PATH + 1U];
