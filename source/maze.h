@@ -104,6 +104,8 @@ typedef struct {
     uint8_t           clear_cnt;
     uint8_t           straight_cnt;
     uint32_t          follow_ticks_accum;
+    uint32_t          run1_cruise_ticks;
+    uint32_t          junc_cruise_ticks;
 
     /* Closed-loop turn tracking */
     bool              turn_left_old_line;
@@ -112,6 +114,7 @@ typedef struct {
     float             post_best_pos;
     bool              post_has_best_pos;
     bool              post_brake_latched;
+    uint8_t           post_rev_ticks;
 
     /* Stored path (raw exploration history + online simplified shortest path) */
     char              raw_path[MAZE_MAX_PATH + 1U];
@@ -137,6 +140,7 @@ typedef struct {
     float             run2_pivot_outer;
     float             run2_pivot_inner;
     float             run2_pivot_capture;
+    float             run2_pivot_capture_inner;
 
     /* SRAM Junction Event Table (populated per run) */
     maze_junc_event_t events[MAZE_MAX_EVENTS];
