@@ -39,7 +39,7 @@ bool telem_rb_push(telem_ringbuf_t *rb, uint8_t byte)
     if (next == rb->tail) {
         return false;
     }
-    rb->buf[head] = byte;
+    ((volatile uint8_t *)rb->buf)[head] = byte;
     rb->head = next;
     return true;
 }
@@ -53,12 +53,13 @@ bool telem_rb_pop(telem_ringbuf_t *rb, uint8_t *out)
     if (tail == rb->head) {
         return false;
     }
-    *out = rb->buf[tail];
+    uint8_t byte = ((const volatile uint8_t *)rb->buf)[tail];
     uint16_t next = (uint16_t)(tail + 1U);
     if (next >= rb->size) {
         next = 0U;
     }
     rb->tail = next;
+    *out = byte;
     return true;
 }
 
@@ -77,10 +78,11 @@ bool telem_rb_write_all(telem_ringbuf_t *rb, const uint8_t *data, size_t len)
         return false;
     }
 
+    volatile uint8_t *vbuf = (volatile uint8_t *)rb->buf;
     uint16_t head = rb->head;
     uint16_t size = rb->size;
     for (size_t i = 0U; i < len; i++) {
-        rb->buf[head] = data[i];
+        vbuf[head] = data[i];
         head = (uint16_t)(head + 1U);
         if (head >= size) {
             head = 0U;
