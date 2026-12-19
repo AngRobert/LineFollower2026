@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include "Config.h"
+#include "maze.h"
 
 /* Compact 16-byte telemetry sample stored in SRAM during STATE_RUNNING */
 typedef struct {
@@ -15,7 +16,7 @@ typedef struct {
     int16_t  speed_l;    /* Commanded left wheel speed (-100..+100) */
     int16_t  speed_r;    /* Commanded right wheel speed (-100..+100) */
     uint8_t  flags;      /* bit 0: line_seen, bit 1: lost_failsafe, bits 2..3: preset */
-    uint8_t  reserved;
+    uint8_t  maze_state; /* maze_state_t active on this tick */
 } log_sample_t;
 
 #define LOG_POS_LOST            ((int16_t)32767)
@@ -38,10 +39,11 @@ typedef struct {
     uint32_t          count;         /* Valid samples currently stored (<= LOG_MAX_SAMPLES) */
     float             base_speed;
     float             kp;
+    float             kd;
     uint8_t           preset;
     uint8_t           stop_reason;
     uint8_t           wrapped;
-    uint8_t           reserved;
+    uint8_t           run_mode;      /* MAZE_MODE_RUN1_EXPLORE or MAZE_MODE_RUN2_SPEED */
     log_sample_t      samples[LOG_MAX_SAMPLES];
 } flight_log_t;
 
@@ -52,7 +54,7 @@ extern flight_log_t g_flight_log;
 void log_init(void);
 
 /* Resets ring buffer and records run metadata at the start of STATE_RUNNING. */
-void log_start_run(uint8_t preset, float base_speed, float kp);
+void log_start_run(uint8_t run_mode, uint8_t preset, float base_speed, float kp, float kd);
 
 /* Records one sample into SRAM (zero UART / zero blocking I/O; safe at 500 Hz). */
 void log_record(uint32_t t_ms,
@@ -63,17 +65,24 @@ void log_record(uint32_t t_ms,
                 float turn_cmd,
                 float speed_l,
                 float speed_r,
-                bool lost_failsafe);
+                bool lost_failsafe,
+                uint8_t maze_state);
 
-/* Marks how the run ended (SW2 stop or lost-line failsafe). */
+/* Marks how the run ended (SW2 stop, lost-line failsafe, or finish pad). */
 void log_end_run(log_stop_reason_t reason);
 
 /* Polls LPUART4 for PC commands strictly in STATE_IDLE:
- *   'd' / 'D' : Dump recorded run as CSV over USB VCOM
+ *   'd' / 'D' : Dump recorded run as CSV over USB VCOM (with maze path & segment metadata)
+ *   'j' / 'J' : Dump SRAM junction event table + raw/simplified path + segment buckets
  *   's' / 'S' : Print one live sensor snapshot (raw, norm, pos)
  *   '?'       : Print status & current configuration
- *   'c' / 'C' : Clear recorded buffer
+ *   'c' / 'C' : Clear recorded telemetry buffer (keeps solved maze path)
+ *   'x' / 'X' : Clear solved maze path and return to Run 1 Explore mode
  */
-void log_poll_uart(uint8_t live_raw, uint8_t live_norm, bool live_seen, float live_pos);
+void log_poll_uart(uint8_t live_raw,
+                   uint8_t live_norm,
+                   bool live_seen,
+                   float live_pos,
+                   maze_solver_t *maze);
 
 #endif /* LOGGER_H */

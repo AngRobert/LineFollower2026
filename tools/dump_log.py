@@ -5,9 +5,11 @@ Dump SRAM line-follower telemetry from FRDM-MCXN947 (LPUART4 MCU-Link USB VCOM) 
 Usage:
     python tools/dump_log.py                  # Auto-detect COM port, dump CSV to logs/
     python tools/dump_log.py --port COM5      # Explicit COM port
+    python tools/dump_log.py --maze           # Dump junction event log + raw/simplified path
     python tools/dump_log.py --live           # Poll live sensor readings (RAW/NORM/POS) in IDLE
     python tools/dump_log.py --status         # Print logger status & sample count
-    python tools/dump_log.py --clear          # Clear SRAM buffer
+    python tools/dump_log.py --clear          # Clear SRAM telemetry buffer (keeps solved path)
+    python tools/dump_log.py --reset-path     # Clear solved maze path and return to Run 1 Explore
 """
 
 import argparse
@@ -113,10 +115,41 @@ def dump_csv(ser: serial.Serial, out_dir: str) -> int:
         if pos_vals:
             avg_pos = sum(pos_vals) / len(pos_vals)
             print(f"Position range: min={min(pos_vals):+.2f}, max={max(pos_vals):+.2f}, avg={avg_pos:+.2f}")
-        print("\nFirst 10 samples (t_ms, raw_bin, norm_bin, pos, turn_cmd, vL, vR, flags):")
+        print("\nFirst 10 samples (t_ms, raw_bin, norm_bin, pos, turn_cmd, vL, vR, flags, state):")
         for r in data_rows[:10]:
             print("  " + ", ".join(r))
     return 0
+
+
+def dump_maze(ser: serial.Serial) -> int:
+    ser.write(b"j")
+    ser.flush()
+
+    started = False
+    deadline = time.monotonic() + 5.0
+    last_rx = time.monotonic()
+
+    while time.monotonic() < deadline:
+        raw = ser.readline()
+        if not raw:
+            if started and (time.monotonic() - last_rx > 1.0):
+                break
+            if not started and (time.monotonic() - last_rx > 2.0):
+                print("No response from board. Make sure robot is in STATE_IDLE and MCU-Link USB is connected.")
+                return 1
+            continue
+
+        last_rx = time.monotonic()
+        line = raw.decode("ascii", errors="replace").strip()
+        if line == "---MAZE_BEGIN---":
+            started = True
+            continue
+        if line == "---MAZE_END---":
+            break
+        if started:
+            print(line)
+
+    return 0 if started else 1
 
 
 def main() -> int:
@@ -124,9 +157,11 @@ def main() -> int:
     parser.add_argument("--port", help="Serial port (e.g. COM5). Auto-detected if omitted.")
     parser.add_argument("--baud", type=int, default=115200, help="Baud rate (default: 115200)")
     parser.add_argument("--out-dir", default="logs", help="Output directory for CSV dumps (default: logs)")
+    parser.add_argument("--maze", action="store_true", help="Dump SRAM junction event table and simplified path")
     parser.add_argument("--live", action="store_true", help="Stream live IDLE sensor readings at 5 Hz")
     parser.add_argument("--status", action="store_true", help="Query logger status")
-    parser.add_argument("--clear", action="store_true", help="Clear SRAM log buffer")
+    parser.add_argument("--clear", action="store_true", help="Clear SRAM log buffer (keeps solved path)")
+    parser.add_argument("--reset-path", action="store_true", help="Clear solved maze path -> Run 1 Explore")
     args = parser.parse_args()
 
     port = args.port or find_mculink_port()
@@ -153,8 +188,15 @@ def main() -> int:
             ser.flush()
             print(ser.readline().decode("ascii", errors="replace").strip())
             return 0
+        elif args.maze:
+            return dump_maze(ser)
         elif args.clear:
             ser.write(b"c")
+            ser.flush()
+            print(ser.readline().decode("ascii", errors="replace").strip())
+            return 0
+        elif args.reset_path:
+            ser.write(b"x")
             ser.flush()
             print(ser.readline().decode("ascii", errors="replace").strip())
             return 0
