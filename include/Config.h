@@ -36,8 +36,9 @@
 #define MAZE_JUNCTION_CLEAR_TICKS        8U    /* 8 ticks (16 ms) after both outer edges clear horizontal tape */
 #define MAZE_JUNCTION_CENTER_TICKS       35U   /* Nominal centering ticks (scaled dynamically by base_speed in maze.c) */
 #define MAZE_JUNCTION_FINISH_TICKS       55U   /* 55 ticks (110 ms) continuous >=7 black sensors -> FINISH pad */
-#define MAZE_JUNCTION_CROSS_TIMEOUT_TICKS 150U /* 150 ticks (300 ms) failsafe cap on JUNC_CROSS */
-#define MAZE_JUNCTION_COOLDOWN_TICKS     40U   /* 40 ticks (80 ms) post-turn junction blanking */
+#define MAZE_JUNCTION_CROSS_TIMEOUT_TICKS 150U /* 150 ticks (300 ms) failsafe cap on JUNC_CROSS (finish pad) */
+#define MAZE_JUNCTION_NONFIN_CAP_TICKS    50U  /* 50 ticks (100 ms) max J_CROSS when not on solid black (prevents crooked drift) */
+#define MAZE_JUNCTION_COOLDOWN_TICKS      20U  /* 20 ticks (40 ms) post-turn blanking (short enough for tight stubs @ 100%) */
 
 #define MAZE_DEAD_END_CONFIRM_TICKS      8U    /* 8 ticks (16 ms) all-white from interior tracking -> dead end (B) */
 #define MAZE_DEAD_END_CENTER_THRESH      2.2f  /* |smooth_pos| <= 2.2 & no recent outer edge -> dead end; else RECOVER */
@@ -47,15 +48,17 @@
 #define MAZE_TURN_PRE_REV_TICKS          6U    /* 6 ticks (12 ms) forward-kill reverse pulse to arrest slide at 65-100% */
 #define MAZE_TURN_PRE_REV_SPEED          28.0f /* Reverse pulse (%) during first phase of PRE_BRAKE */
 #define MAZE_TURN_POST_BRAKE_TICKS       22U   /* 22 ticks (44 ms) total post-turn settle (counter-torque + short brake) */
-#define MAZE_TURN_POST_REV_TICKS         10U   /* Up to 10 ticks (20 ms) closed-loop counter-torque (auto-latches on arrest) */
-#define MAZE_TURN_POST_REV_SPEED         35.0f /* Counter-torque arrest strength (%) for symmetric Slow/Fast decay turns */
+#define MAZE_TURN_POST_REV_TICKS         12U   /* Up to 12 ticks (24 ms) closed-loop counter-torque (auto-latches on arrest) */
+#define MAZE_TURN_POST_REV_SPEED         40.0f /* Counter-torque arrest strength (%) for symmetric Slow/Fast decay turns */
 #define MAZE_TURN_SPEED                  60.0f /* In-place spin speed (%) while sweeping toward 90-deg branch */
-#define MAZE_TURN_180_SPEED              64.0f /* Fast controlled spin speed (%) for 180-deg dead-end U-turns */
+#define MAZE_TURN_180_SPEED              62.0f /* Initial fast spin speed (%) for first ~120 deg of 180-deg U-turn */
+#define MAZE_TURN_180_DECEL_TICKS        160U  /* 160 ticks (320 ms) before stepping 180-deg spin down for clean capture */
+#define MAZE_TURN_180_APPROACH_SPEED     42.0f /* Controlled approach speed (%) for final ~60 deg of 180-deg U-turn */
 #define MAZE_TURN_CAPTURE_SPEED          24.0f /* Slow capture speed (%) once outer sensor spots incoming branch */
-#define MAZE_TURN_90_MIN_TICKS           20U   /* 20 ticks (40 ms) min blind spin before capturing 90-deg branch */
-#define MAZE_TURN_180_MIN_TICKS          40U   /* 40 ticks (80 ms) min blind spin before capturing 180-deg return line */
+#define MAZE_TURN_90_MIN_TICKS           75U   /* 75 ticks (150 ms, ~45 deg) blind window in TURN_R/L (real 90 deg = 220-350 ms) */
+#define MAZE_TURN_180_MIN_TICKS          200U  /* 200 ticks (400 ms, ~120 deg) blind window in TURN_B (ignores 90-deg bars; real 180 = 580-760 ms) */
 #define MAZE_TURN_TIMEOUT_TICKS          750U  /* 750 ticks (1500 ms) failsafe timeout if no line found during spin */
-#define MAZE_RECOVER_SPEED               55.0f /* Spin-back speed (%) during outer-sensor overshoot recovery */
+#define MAZE_RECOVER_SPEED               45.0f /* Controlled spin-back speed (%) during outer-sensor overshoot recovery */
 
 /* ---- Run 2 Maximum-Speed Replay Constants ---- */
 #define RUN2_REF_SPEED                   45.0f /* Normalization speed (%) for Run 1 segment durations */
@@ -109,7 +112,7 @@
 #define PRESET1_MOTOR_ENABLE         1U
 #define PRESET1_BASE_SPEED           65.0f
 #define PRESET1_KP                   28.0f
-#define PRESET1_KD                   0.42f
+#define PRESET1_KD                   0.55f
 #define PRESET1_D_ALPHA              LINE_PID_D_ALPHA
 
 /* Preset 2 (LED_RED ON): Full-throttle 100% speed (hold SW2 1 s in IDLE) */
@@ -117,7 +120,7 @@
 #define PRESET2_MOTOR_ENABLE         1U
 #define PRESET2_BASE_SPEED           100.0f
 #define PRESET2_KP                   45.0f
-#define PRESET2_KD                   0.75f
+#define PRESET2_KD                   0.95f
 #define PRESET2_D_ALPHA              LINE_PID_D_ALPHA
 
 /* ---- Wireless ESP-NOW Telemetry UART (LP_FLEXCOMM2 / LPUART2 on J9[5] TX / J9[9] RX) ---- */

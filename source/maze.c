@@ -532,12 +532,14 @@ static void classify_and_decide_run1(maze_solver_t *m,
         out->speed_l               = m->base_speed;
         out->speed_r               = m->base_speed;
     } else {
-        /* Advance axle onto the intersection center before braking and turning 90 deg */
-        m->pending_turn = dec;
-        m->state        = MAZE_STATE_JUNC_CENTER;
-        m->state_ticks  = 0U;
-        out->speed_l    = MAZE_JUNCTION_CREEP_SPEED;
-        out->speed_r    = MAZE_JUNCTION_CREEP_SPEED;
+        /* Advance axle onto the intersection center before braking and turning 90 deg.
+         * Record J_CROSS duration so J_CTR compensates for long/skewed crossings! */
+        m->junc_cross_ticks = m->state_ticks;
+        m->pending_turn     = dec;
+        m->state            = MAZE_STATE_JUNC_CENTER;
+        m->state_ticks      = 0U;
+        out->speed_l        = MAZE_JUNCTION_CREEP_SPEED;
+        out->speed_r        = MAZE_JUNCTION_CREEP_SPEED;
     }
 }
 
@@ -653,7 +655,9 @@ static maze_step_out_t maze_step_run1(maze_solver_t *m, uint32_t t_ms, uint8_t r
                 m->all_black_cnt = 0U;
             }
 
-            bool tape_cleared = ((norm_mask & 0x81U) == 0U) && (cnt <= 4U);
+            /* Cleared horizontal junction bar once neither side has a 3+-sensor branch signature
+             * (a lone outer edge bit like 10000000 on a crooked approach must NOT stall J_CROSS!). */
+            bool tape_cleared = (!is_left_latch(norm_mask)) && (!is_right_latch(norm_mask)) && (cnt <= 4U);
             if (tape_cleared) {
                 m->clear_cnt++;
                 if (m->clear_cnt > (MAZE_JUNCTION_CLEAR_TICKS / 2U)) {
@@ -672,10 +676,11 @@ static maze_step_out_t maze_step_run1(maze_solver_t *m, uint32_t t_ms, uint8_t r
                 }
             }
 
+            bool nonfin_cap = (m->all_black_cnt < 5U) && (m->state_ticks >= MAZE_JUNCTION_NONFIN_CAP_TICKS);
             if (m->clear_cnt >= MAZE_JUNCTION_CLEAR_TICKS) {
                 bool saw_straight = (m->straight_cnt >= 2U);
                 classify_and_decide_run1(m, t_ms, saw_straight, &out);
-            } else if (m->state_ticks >= MAZE_JUNCTION_CROSS_TIMEOUT_TICKS) {
+            } else if (nonfin_cap || (m->state_ticks >= MAZE_JUNCTION_CROSS_TIMEOUT_TICKS)) {
                 if (m->all_black_cnt >= (MAZE_JUNCTION_FINISH_TICKS / 2U)) {
                     uint16_t cross_ms = (uint16_t)((t_ms >= m->junc_start_ms) ? (t_ms - m->junc_start_ms) : 0U);
                     m->finish_seg_ms   = consume_normalized_seg_ms(m);
@@ -700,7 +705,14 @@ static maze_step_out_t maze_step_run1(maze_solver_t *m, uint32_t t_ms, uint8_t r
 
         case MAZE_STATE_JUNC_CENTER: {
             m->state_ticks++;
-            if (m->state_ticks >= run1_junc_center_ticks(m->base_speed)) {
+            /* Compensate J_CTR for long/skewed J_CROSS crossings (nominal J_CROSS ~ 18 ticks / 36 ms)
+             * so total wheelbase advance stays constant and the axle never shoots past tight junctions. */
+            uint16_t target_ctr = run1_junc_center_ticks(m->base_speed);
+            if (m->junc_cross_ticks > 18U) {
+                uint16_t excess = (uint16_t)(m->junc_cross_ticks - 18U);
+                target_ctr = (target_ctr > (excess + 3U)) ? (uint16_t)(target_ctr - excess) : 3U;
+            }
+            if (m->state_ticks >= target_ctr) {
                 start_pre_brake(m, m->pending_turn, &out);
             } else {
                 out.speed_l = MAZE_JUNCTION_CREEP_SPEED;
@@ -752,19 +764,29 @@ static maze_step_out_t maze_step_run1(maze_solver_t *m, uint32_t t_ms, uint8_t r
             }
 
             if (m->turn_left_old_line && (m->state_ticks >= min_ticks)) {
-                /* Slow down on far leading edge, then start counter-torque arrest 1 sensor
-                 * BEFORE dead center (0x38 for CW turns, 0x1C for CCW turns) so inertia lands on 0.00 */
+                /* Directional & width-filtered capture:
+                 * 1) Require clean single-tape width (cnt <= 4) so wide cross-bars/finish pads are ignored.
+                 * 2) Require leading outer edge first (right 0xC0 for CW, left 0x03 for CCW, with opposite
+                 *    edge white) OR a strictly centered thin line (0x18, both outer edges white, cnt <= 3).
+                 *    Prevents grabbing adjacent/parallel lines with the trailing cheek on tight mazes! */
+                uint8_t cnt = popcount8(norm_mask);
+                bool center_clean = ((norm_mask & 0x18U) != 0U) &&
+                                    ((norm_mask & 0x81U) == 0U) &&
+                                    (cnt <= 3U);
                 bool capture_hit = false;
+
                 if (is_left_turn) {
-                    if ((norm_mask & 0x03U) != 0U) {
+                    if (((norm_mask & 0x03U) != 0U) && ((norm_mask & 0xC0U) == 0U) && (cnt <= 4U)) {
                         m->turn_slowdown = true;
                     }
-                    capture_hit = ((norm_mask & 0x1CU) != 0U);
+                    capture_hit = (m->turn_slowdown && ((norm_mask & 0x1CU) != 0U) && (cnt <= 4U)) ||
+                                  center_clean;
                 } else {
-                    if ((norm_mask & 0xC0U) != 0U) {
+                    if (((norm_mask & 0xC0U) != 0U) && ((norm_mask & 0x03U) == 0U) && (cnt <= 4U)) {
                         m->turn_slowdown = true;
                     }
-                    capture_hit = ((norm_mask & 0x38U) != 0U);
+                    capture_hit = (m->turn_slowdown && ((norm_mask & 0x38U) != 0U) && (cnt <= 4U)) ||
+                                  center_clean;
                 }
 
                 if (capture_hit) {
@@ -781,9 +803,14 @@ static maze_step_out_t maze_step_run1(maze_solver_t *m, uint32_t t_ms, uint8_t r
                 }
             }
 
-            float base_spin = (m->state == MAZE_STATE_TURN_BACK)
-                              ? MAZE_TURN_180_SPEED
-                              : MAZE_TURN_SPEED;
+            float base_spin = MAZE_TURN_SPEED;
+            if (m->state == MAZE_STATE_TURN_BACK) {
+                /* 2-stage 180-deg profile: fast sweep first 320 ms, then controlled 42% approach
+                 * so rotational energy is low before line capture -> lands dead-center! */
+                base_spin = (m->state_ticks >= MAZE_TURN_180_DECEL_TICKS)
+                            ? MAZE_TURN_180_APPROACH_SPEED
+                            : MAZE_TURN_180_SPEED;
+            }
             float spin = m->turn_slowdown ? MAZE_TURN_CAPTURE_SPEED : base_spin;
             if (is_left_turn) {
                 out.speed_l = -spin;
@@ -870,7 +897,9 @@ static maze_step_out_t maze_step_run1(maze_solver_t *m, uint32_t t_ms, uint8_t r
         case MAZE_STATE_RECOVER: {
             m->state_ticks++;
 
-            if (((norm_mask & 0x3CU) != 0U) || (popcount8(norm_mask) >= 4U)) {
+            /* Require true center alignment (0x18) or a wide junction (>=4 bits) before resuming
+             * high-speed FOLLOW, so the car doesn't launch crooked into an immediately-ahead junction. */
+            if (((norm_mask & 0x18U) != 0U) || (popcount8(norm_mask) >= 4U)) {
                 reset_pid_state(&m->pid);
                 m->last_valid_pos   = line_seen ? line_pos : 0.0f;
                 m->smooth_pos       = m->last_valid_pos;
@@ -1141,19 +1170,26 @@ static maze_step_out_t maze_step_run2(maze_solver_t *m, uint32_t t_ms, uint8_t r
                 }
             }
 
-            /* Phase 2: Slow outer wheel on far outer touch, arrest 1 sensor before center */
+            /* Phase 2: Directional + width-filtered capture for Run 2 pivots */
             if (m->turn_left_old_line && (m->state_ticks >= min_ticks)) {
+                uint8_t cnt = popcount8(norm_mask);
+                bool center_clean = ((norm_mask & 0x18U) != 0U) &&
+                                    ((norm_mask & 0x81U) == 0U) &&
+                                    (cnt <= 3U);
                 bool capture_hit = false;
+
                 if (is_left_turn) {
-                    if ((norm_mask & 0x03U) != 0U) {
+                    if (((norm_mask & 0x03U) != 0U) && ((norm_mask & 0xC0U) == 0U) && (cnt <= 4U)) {
                         m->turn_slowdown = true;
                     }
-                    capture_hit = ((norm_mask & 0x1CU) != 0U);
+                    capture_hit = (m->turn_slowdown && ((norm_mask & 0x1CU) != 0U) && (cnt <= 4U)) ||
+                                  center_clean;
                 } else {
-                    if ((norm_mask & 0xC0U) != 0U) {
+                    if (((norm_mask & 0xC0U) != 0U) && ((norm_mask & 0x03U) == 0U) && (cnt <= 4U)) {
                         m->turn_slowdown = true;
                     }
-                    capture_hit = ((norm_mask & 0x38U) != 0U);
+                    capture_hit = (m->turn_slowdown && ((norm_mask & 0x38U) != 0U) && (cnt <= 4U)) ||
+                                  center_clean;
                 }
 
                 if (capture_hit) {
@@ -1217,7 +1253,9 @@ static maze_step_out_t maze_step_run2(maze_solver_t *m, uint32_t t_ms, uint8_t r
         case MAZE_STATE_RECOVER: {
             m->state_ticks++;
 
-            if (((norm_mask & 0x3CU) != 0U) || (popcount8(norm_mask) >= 4U)) {
+            /* Require true center alignment (0x18) or a wide junction (>=4 bits) before resuming
+             * high-speed FOLLOW, so the car doesn't launch crooked into an immediately-ahead junction. */
+            if (((norm_mask & 0x18U) != 0U) || (popcount8(norm_mask) >= 4U)) {
                 reset_pid_state(&m->pid);
                 m->last_valid_pos = line_seen ? line_pos : 0.0f;
                 m->junc_debounce  = 0U;

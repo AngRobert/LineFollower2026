@@ -100,6 +100,7 @@ typedef struct {
     bool              saw_left;
     bool              saw_right;
     uint16_t          all_black_cnt;
+    uint16_t          junc_cross_ticks;
     uint8_t           clear_cnt;
     uint8_t           straight_cnt;
     uint32_t          follow_ticks_accum;
