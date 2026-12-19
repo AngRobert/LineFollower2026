@@ -1,6 +1,14 @@
 #ifndef HBRIDGE_H
 #define HBRIDGE_H
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
+
 #include "fsl_ctimer.h"
 #include "fsl_gpio.h"
 
@@ -25,9 +33,7 @@ void HbridgeInit(Hbridge *h,
                  GPIO_Type *m1DirPort, uint32_t m1DirPin,
                  GPIO_Type *m2DirPort, uint32_t m2DirPin);
 
-
-void HbridgeSpeed(Hbridge *h, int16_t speed1, int16_t speed2);
-
+void HbridgeSpeed(Hbridge *h, float speed_left, float speed_right);
 
 void HbridgeBrake(Hbridge *h);
 
@@ -35,4 +41,4 @@ void HbridgeBrake(Hbridge *h);
 }
 #endif
 
-#endif
+#endif /* HBRIDGE_H */

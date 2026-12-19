@@ -1,23 +1,18 @@
 #include "hbridge.h"
 #include "fsl_ctimer.h"
 #include "fsl_gpio.h"
-#include "fsl_clock.h"
-#include "fsl_debug_console.h"
+#include "Config.h"
 
 Hbridge g_hbridge;
-static uint32_t s_srcClockHz;
 
 void HbridgeInit(Hbridge *h,
-		 	 	 CTIMER_Type *pwmPeriph,
+                 CTIMER_Type *pwmPeriph,
                  ctimer_match_t periodCh,
                  ctimer_match_t pwm1Ch,
                  ctimer_match_t pwm2Ch,
                  GPIO_Type *m1DirPort, uint32_t m1DirPin,
                  GPIO_Type *m2DirPort, uint32_t m2DirPin)
 {
-    ctimer_config_t config;
-
-    g_hbridge = *h;
     h->periodChannel    = periodCh;
     h->pwm1Channel      = pwm1Ch;
     h->pwm2Channel      = pwm2Ch;
@@ -26,34 +21,86 @@ void HbridgeInit(Hbridge *h,
     h->motor2DirPort    = m2DirPort;
     h->motor2DirPin     = m2DirPin;
     h->pwmPeripheral    = pwmPeriph;
+    if (h != &g_hbridge) {
+        g_hbridge = *h;
+    }
 }
 
-void HbridgeSpeed(Hbridge *h, int16_t speed1, int16_t speed2)
+static inline void set_pwm_duty_float(CTIMER_Type *base, ctimer_match_t periodCh, ctimer_match_t matchCh, float duty_percent)
 {
-        // Clamp speed values to valid range [-100, 100]
-    if (speed1 > 100) speed1 = 100;
-    if (speed1 < -100) speed1 = -100;
-    if (speed2 > 100) speed2 = 100;
-    if (speed2 < -100) speed2 = -100;
+    if (duty_percent <= 0.0f) {
+        base->MR[matchCh] = base->MR[periodCh] + 1U;
+    } else if (duty_percent >= 100.0f) {
+        base->MR[matchCh] = 0U;
+    } else {
+        uint32_t period = base->MR[periodCh];
+        base->MR[matchCh] = (uint32_t)((float)period * (100.0f - duty_percent) / 100.0f + 0.5f);
+    }
+}
 
-    // Calculate duty cycles (absolute values)
-    uint8_t duty1 = (uint8_t)((speed1 >= 0) ? speed1 : 100 + speed1);
-    uint8_t duty2 = (uint8_t)((speed2 >= 0) ? speed2 : 100 + speed2);
+void HbridgeSpeed(Hbridge *h, float speed_left, float speed_right)
+{
+    /* Optional wiring normalization configured in Config.h */
+#if MOTOR_SWAP_LR
+    float tmp = speed_left;
+    speed_left = speed_right;
+    speed_right = tmp;
+#endif
+#if MOTOR_LEFT_INVERT
+    speed_left = -speed_left;
+#endif
+#if MOTOR_RIGHT_INVERT
+    speed_right = -speed_right;
+#endif
 
-    // Set motor 1 direction: 1 for reverse, 0 for forward
-    GPIO_PinWrite(h->motor1DirPort, h->motor1DirPin, (speed1 < 0) ? 1U : 0U);    
-    // Set motor 2 direction: 1 for reverse, 0 for forward
-    GPIO_PinWrite(h->motor2DirPort, h->motor2DirPin, (speed2 < 0) ? 1U : 0U);
+    /* Clamp to -100.0f..+100.0f */
+    if (speed_left >  100.0f) speed_left =  100.0f;
+    if (speed_left < -100.0f) speed_left = -100.0f;
+    if (speed_right >  100.0f) speed_right =  100.0f;
+    if (speed_right < -100.0f) speed_right = -100.0f;
 
-    CTIMER_UpdatePwmDutycycle(h->pwmPeripheral,h->periodChannel , h->pwm1Channel, duty1);
-    CTIMER_UpdatePwmDutycycle(h->pwmPeripheral,h->periodChannel , h->pwm2Channel, duty2);
+    /* Plant gain scaling */
+    float scaled_left  = speed_left  * g_params.drive_scale;
+    float scaled_right = speed_right * g_params.drive_scale;
+
+    float duty_left, duty_right;
+
+    /* Left Motor (Motor 2: IN3 on pwm2Channel/P0_26, IN4 on motor2DirPin/P0_27)
+     * 0.0f commands Active Short Brake (IN3=1, IN4=1) for smooth Slow-Decay transitions. */
+    if (scaled_left > 0.0f) {
+        GPIO_PinWrite(h->motor2DirPort, h->motor2DirPin, 1U);
+        duty_left = 100.0f - scaled_left;
+    } else if (scaled_left < 0.0f) {
+        GPIO_PinWrite(h->motor2DirPort, h->motor2DirPin, 0U);
+        duty_left = -scaled_left;
+    } else {
+        GPIO_PinWrite(h->motor2DirPort, h->motor2DirPin, 1U);
+        duty_left = 100.0f;
+    }
+
+    /* Right Motor (Motor 1: IN1 on pwm1Channel/P0_25, IN2 on motor1DirPin/P0_24) */
+    if (scaled_right > 0.0f) {
+        GPIO_PinWrite(h->motor1DirPort, h->motor1DirPin, 1U);
+        duty_right = 100.0f - scaled_right;
+    } else if (scaled_right < 0.0f) {
+        GPIO_PinWrite(h->motor1DirPort, h->motor1DirPin, 0U);
+        duty_right = -scaled_right;
+    } else {
+        GPIO_PinWrite(h->motor1DirPort, h->motor1DirPin, 1U);
+        duty_right = 100.0f;
+    }
+
+    /* Update PWM duty cycles independently to eliminate cross-motor coupling (float tick resolution) */
+    set_pwm_duty_float(h->pwmPeripheral, h->periodChannel, h->pwm2Channel, duty_left);
+    set_pwm_duty_float(h->pwmPeripheral, h->periodChannel, h->pwm1Channel, duty_right);
 }
 
 void HbridgeBrake(Hbridge *h)
 {
+    /* Active Short Brake (Slow Decay): IN1=1, IN2=1 */
     GPIO_PinWrite(h->motor1DirPort, h->motor1DirPin, 1U);
     GPIO_PinWrite(h->motor2DirPort, h->motor2DirPin, 1U);
 
-    CTIMER_UpdatePwmDutycycle(h->pwmPeripheral,h->periodChannel , h->pwm1Channel, 100U);
-    CTIMER_UpdatePwmDutycycle(h->pwmPeripheral,h->periodChannel , h->pwm2Channel, 100U);
+    set_pwm_duty_float(h->pwmPeripheral, h->periodChannel, h->pwm1Channel, 100.0f);
+    set_pwm_duty_float(h->pwmPeripheral, h->periodChannel, h->pwm2Channel, 100.0f);
 }
