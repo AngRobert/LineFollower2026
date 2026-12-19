@@ -15,6 +15,7 @@ typedef enum {
     MAZE_STATE_FOLLOW = 0,
     MAZE_STATE_JUNC_CROSS,
     MAZE_STATE_JUNC_CENTER,
+    MAZE_STATE_DEAD_END_ADVANCE,
     MAZE_STATE_PRE_BRAKE,
     MAZE_STATE_TURN_RIGHT,
     MAZE_STATE_TURN_LEFT,
@@ -94,6 +95,7 @@ typedef struct {
     uint8_t           outer_edge_ticks;
     uint8_t           center_track_ticks;
     uint8_t           post_brake_target_ticks;
+    uint8_t           dead_end_obst_cnt;
 
     /* Run 1 junction classification & segment timing */
     uint32_t          junc_start_ms;
@@ -106,12 +108,15 @@ typedef struct {
     uint8_t           straight_cnt;
     uint32_t          follow_ticks_accum;
 
-    /* Closed-loop turn & recovery tracking */
+    /* Closed-loop turn, velocity-aware post-brake & recovery tracking */
     bool              turn_left_old_line;
     uint8_t           turn_off_line_cnt;
     bool              turn_slowdown;
     uint8_t           turn_brake_pulse_ticks;
     bool              recover_slowdown;
+    float             post_best_pos;
+    bool              post_has_best_pos;
+    bool              post_brake_latched;
 
     /* Stored path (raw exploration history + online simplified shortest path) */
     char              raw_path[MAZE_MAX_PATH + 1U];
