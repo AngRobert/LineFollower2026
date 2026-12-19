@@ -92,6 +92,8 @@ typedef struct {
     uint8_t           opposite_wait_ticks;
     float             smooth_pos;
     uint8_t           outer_edge_ticks;
+    uint8_t           center_track_ticks;
+    uint8_t           post_brake_target_ticks;
 
     /* Run 1 junction classification & segment timing */
     uint32_t          junc_start_ms;
@@ -104,10 +106,12 @@ typedef struct {
     uint8_t           straight_cnt;
     uint32_t          follow_ticks_accum;
 
-    /* Closed-loop turn tracking */
+    /* Closed-loop turn & recovery tracking */
     bool              turn_left_old_line;
     uint8_t           turn_off_line_cnt;
     bool              turn_slowdown;
+    uint8_t           turn_brake_pulse_ticks;
+    bool              recover_slowdown;
 
     /* Stored path (raw exploration history + online simplified shortest path) */
     char              raw_path[MAZE_MAX_PATH + 1U];

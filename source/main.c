@@ -42,7 +42,7 @@ void SysTick_Handler(void)
 
 static void led_apply_preset_state(void)
 {
-    /* Active-low Red LED: ON = Preset 2 (35% slow fallback), OFF = Preset 1 (45% explore) */
+    /* Active-low Red LED: ON = Preset 2 (38% slow fallback), OFF = Preset 1 (48% explore) */
     if (g_params.active_preset == 2U) {
         LED_RED_ON();
     } else {
@@ -364,9 +364,9 @@ int main(void)
                 /* Non-blocking LED_RED status:
                  *   1) 3-blink celebration right after finishing Run 1 or Run 2
                  *   2) When Run 2 is ARMED (has_solved_path):
-                 *        Preset 1 (Max Speed):  slow single heartbeat (150 ms ON / 650 ms OFF)
-                 *        Preset 2 (Fast-Safe):  double-blink heartbeat (100 ON / 100 OFF / 100 ON / 500 OFF)
-                 *   3) When in Run 1 Explore:   solid OFF (Preset 1) or solid ON (Preset 2) */
+                 *        Preset 1 (Fast Clean): slow single heartbeat (150 ms ON / 650 ms OFF)
+                 *        Preset 2 (Full-Send):  double-blink heartbeat (100 ON / 100 OFF / 100 ON / 500 OFF)
+                 *   3) When in Run 1 Explore:   solid OFF (Preset 1: 48%) or solid ON (Preset 2: 38%) */
                 if (finish_blink_ticks > 0U) {
                     finish_blink_ticks--;
                     if (finish_blink_ticks == 0U) {

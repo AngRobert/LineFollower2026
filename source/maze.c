@@ -355,9 +355,13 @@ void maze_start_run2(maze_solver_t *m, uint8_t preset_id, float d_alpha)
     m->last_valid_pos          = 0.0f;
     m->smooth_pos              = 0.0f;
     m->outer_edge_ticks        = 0U;
+    m->center_track_ticks      = 0U;
+    m->post_brake_target_ticks = 0U;
     m->turn_left_old_line      = false;
     m->turn_off_line_cnt       = 0U;
     m->turn_slowdown           = false;
+    m->turn_brake_pulse_ticks  = 0U;
+    m->recover_slowdown        = false;
 
     m->replay_idx              = 0U;
     m->current_speed           = RUN2_EXIT_START_SPEED;
@@ -412,10 +416,11 @@ static void start_pre_brake(maze_solver_t *m, maze_decision_t turn_dec, maze_ste
 
 static void start_turn_state_run1(maze_solver_t *m, uint8_t norm_mask, maze_step_out_t *out)
 {
-    m->state_ticks        = 0U;
-    m->turn_slowdown      = false;
-    m->turn_off_line_cnt  = 0U;
-    m->turn_left_old_line = ((norm_mask & 0x3CU) == 0U);
+    m->state_ticks            = 0U;
+    m->turn_slowdown          = false;
+    m->turn_brake_pulse_ticks = 0U;
+    m->turn_off_line_cnt      = 0U;
+    m->turn_left_old_line     = ((norm_mask & 0x3CU) == 0U);
 
     if (m->pending_turn == MAZE_DEC_RIGHT) {
         m->state     = MAZE_STATE_TURN_RIGHT;
@@ -426,19 +431,22 @@ static void start_turn_state_run1(maze_solver_t *m, uint8_t norm_mask, maze_step
         out->speed_l = -MAZE_TURN_SPEED;
         out->speed_r =  MAZE_TURN_SPEED;
     } else {
+        /* 180-deg dead-end U-turn spins CCW (-L, +R): with MOTOR_LEFT_INVERT=1, MOTOR_RIGHT_INVERT=0,
+         * both motors run in matched DRV8833 Slow Decay (stiff linear torque, zero Fast-Decay coast). */
         m->state     = MAZE_STATE_TURN_BACK;
-        out->speed_l =  MAZE_TURN_180_SPEED;
-        out->speed_r = -MAZE_TURN_180_SPEED;
+        out->speed_l = -MAZE_TURN_180_SPEED;
+        out->speed_r =  MAZE_TURN_180_SPEED;
     }
 }
 
 static void start_pivot_state_run2(maze_solver_t *m, maze_step_out_t *out)
 {
-    m->state_ticks        = 0U;
-    m->turn_slowdown      = false;
-    m->turn_off_line_cnt  = 0U;
+    m->state_ticks            = 0U;
+    m->turn_slowdown          = false;
+    m->turn_brake_pulse_ticks = 0U;
+    m->turn_off_line_cnt      = 0U;
     /* In Run 2 we pivot right at the intersection bar, so ALWAYS confirm clearing the old bar/line */
-    m->turn_left_old_line = false;
+    m->turn_left_old_line     = false;
 
     if (m->pending_turn == MAZE_DEC_RIGHT) {
         m->state     = MAZE_STATE_TURN_RIGHT;
@@ -450,8 +458,8 @@ static void start_pivot_state_run2(maze_solver_t *m, maze_step_out_t *out)
         out->speed_r = m->run2_pivot_outer;
     } else {
         m->state     = MAZE_STATE_TURN_BACK;
-        out->speed_l =  MAZE_TURN_180_SPEED;
-        out->speed_r = -MAZE_TURN_180_SPEED;
+        out->speed_l = -MAZE_TURN_180_SPEED;
+        out->speed_r =  MAZE_TURN_180_SPEED;
     }
 }
 
@@ -594,27 +602,38 @@ static maze_step_out_t maze_step_run1(maze_solver_t *m, uint32_t t_ms, uint8_t r
                 m->smooth_pos     = (0.85f * m->smooth_pos) + (0.15f * line_pos);
                 if ((norm_mask & 0x81U) != 0U) {
                     m->outer_edge_ticks = MAZE_OUTER_EDGE_HOLD_TICKS;
+                } else if ((norm_mask & 0x3CU) != 0U) {
+                    if (m->center_track_ticks < 255U) {
+                        m->center_track_ticks++;
+                    }
                 }
                 apply_pd_mixing(m, m->base_speed, line_pos, &out);
             } else {
+                /* Dead end is unlocked as soon as interior sensors tracked the line cleanly for >= 10 ms
+                 * (even during junction_cooldown_ticks, so short dead ends right after a Right turn
+                 * trigger a clean U-turn instead of entering RECOVER!). */
                 bool from_outer_edge = (m->outer_edge_ticks > 0U) ||
                                        (fabsf(m->smooth_pos) > MAZE_DEAD_END_CENTER_THRESH);
-                if ((m->junction_cooldown_ticks == 0U) && !from_outer_edge) {
+                if ((m->center_track_ticks >= MAZE_DEAD_END_CENTER_TICKS) && !from_outer_edge) {
                     m->dead_end_ticks++;
+                    /* Active Short Brake IMMEDIATELY while confirming dead end so the axle stops
+                     * squarely on the dead-end corridor instead of sliding past the tip! */
+                    out.brake = true;
                     if (m->dead_end_ticks >= MAZE_DEAD_END_CONFIRM_TICKS) {
-                        m->dead_end_ticks = 0U;
+                        m->dead_end_ticks     = 0U;
+                        m->center_track_ticks = 0U;
                         uint16_t seg_ms = consume_normalized_seg_ms(m);
                         maze_push_move(m, 'B', seg_ms);
                         maze_log_event(m, t_ms, raw_mask, norm_mask, MAZE_NODE_DEAD_END, MAZE_DEC_BACK, 0U);
                         start_pre_brake(m, MAZE_DEC_BACK, &out);
-                    } else {
-                        out.speed_l = MAZE_JUNCTION_CREEP_SPEED;
-                        out.speed_r = MAZE_JUNCTION_CREEP_SPEED;
                     }
                 } else {
-                    m->dead_end_ticks = 0U;
-                    m->state          = MAZE_STATE_RECOVER;
-                    m->state_ticks    = 0U;
+                    m->dead_end_ticks         = 0U;
+                    m->center_track_ticks     = 0U;
+                    m->recover_slowdown       = false;
+                    m->turn_brake_pulse_ticks = 0U;
+                    m->state                  = MAZE_STATE_RECOVER;
+                    m->state_ticks            = 0U;
                     if (m->last_valid_pos >= 0.0f) {
                         out.speed_l =  MAZE_RECOVER_SPEED;
                         out.speed_r = -MAZE_RECOVER_SPEED;
@@ -708,12 +727,9 @@ static maze_step_out_t maze_step_run1(maze_solver_t *m, uint32_t t_ms, uint8_t r
 
         case MAZE_STATE_PRE_BRAKE: {
             m->state_ticks++;
+            /* Pure symmetric DRV8833 Active Short Brake on both wheels (zero sideways twist) */
             if (m->state_ticks >= MAZE_TURN_PRE_BRAKE_TICKS) {
                 start_turn_state_run1(m, norm_mask, &out);
-            } else if (m->state_ticks <= MAZE_TURN_PRE_REV_TICKS) {
-                /* Brief reverse-torque kick kills forward momentum at 65-100% before spinning */
-                out.speed_l = -MAZE_TURN_PRE_REV_SPEED;
-                out.speed_r = -MAZE_TURN_PRE_REV_SPEED;
             } else {
                 out.brake = true;
             }
@@ -732,7 +748,7 @@ static maze_step_out_t maze_step_run1(maze_solver_t *m, uint32_t t_ms, uint8_t r
                 break;
             }
 
-            bool is_left_turn = (m->state == MAZE_STATE_TURN_LEFT);
+            bool is_ccw_turn   = (m->state == MAZE_STATE_TURN_LEFT) || (m->state == MAZE_STATE_TURN_BACK);
             uint16_t min_ticks = (m->state == MAZE_STATE_TURN_BACK)
                                  ? MAZE_TURN_180_MIN_TICKS
                                  : MAZE_TURN_90_MIN_TICKS;
@@ -749,37 +765,36 @@ static maze_step_out_t maze_step_run1(maze_solver_t *m, uint32_t t_ms, uint8_t r
             }
 
             if (m->turn_left_old_line && (m->state_ticks >= min_ticks)) {
-                /* Slow down on far leading edge, then start counter-torque arrest 1 sensor
-                 * BEFORE dead center (0x38 for CW turns, 0x1C for CCW turns) so inertia lands on 0.00 */
-                bool capture_hit = false;
-                if (is_left_turn) {
-                    if ((norm_mask & 0x03U) != 0U) {
-                        m->turn_slowdown = true;
-                    }
-                    capture_hit = ((norm_mask & 0x1CU) != 0U);
-                } else {
-                    if ((norm_mask & 0xC0U) != 0U) {
-                        m->turn_slowdown = true;
-                    }
-                    capture_hit = ((norm_mask & 0x38U) != 0U);
-                }
-
-                if (capture_hit) {
-                    m->state       = MAZE_STATE_POST_BRAKE;
-                    m->state_ticks = 0U;
-                    if (line_seen) {
-                        m->last_valid_pos = line_pos;
-                    }
-                    out.brake      = true;
+                /* 1) Dead-center capture (bits 3..4) checked FIRST even during slowdown brake pulse */
+                if ((norm_mask & 0x18U) != 0U) {
+                    m->state                   = MAZE_STATE_POST_BRAKE;
+                    m->state_ticks             = 0U;
+                    m->post_brake_target_ticks = MAZE_TURN_POST_BRAKE_TICKS;
+                    m->last_valid_pos          = line_pos;
+                    out.brake                  = true;
                     break;
                 }
+
+                /* 2) First outer-edge touch arms an 8 ms Active Short Brake pulse to kill spin
+                 *    inertia (essential for CW Fast-Decay coast), then creeps at 24% to center. */
+                bool edge_hit = is_ccw_turn ? ((norm_mask & 0x07U) != 0U) : ((norm_mask & 0xE0U) != 0U);
+                if (edge_hit && !m->turn_slowdown) {
+                    m->turn_slowdown          = true;
+                    m->turn_brake_pulse_ticks = MAZE_TURN_SLOWDOWN_BRAKE_TICKS;
+                }
+            }
+
+            if (m->turn_brake_pulse_ticks > 0U) {
+                m->turn_brake_pulse_ticks--;
+                out.brake = true;
+                break;
             }
 
             float base_spin = (m->state == MAZE_STATE_TURN_BACK)
                               ? MAZE_TURN_180_SPEED
                               : MAZE_TURN_SPEED;
             float spin = m->turn_slowdown ? MAZE_TURN_CAPTURE_SPEED : base_spin;
-            if (is_left_turn) {
+            if (is_ccw_turn) {
                 out.speed_l = -spin;
                 out.speed_r =  spin;
             } else {
@@ -791,73 +806,46 @@ static maze_step_out_t maze_step_run1(maze_solver_t *m, uint32_t t_ms, uint8_t r
 
         case MAZE_STATE_POST_BRAKE: {
             m->state_ticks++;
+            out.brake = true;
 
+            /* Continuously track true line position during pure Active Short Brake settle */
             if (line_seen) {
                 m->last_valid_pos = line_pos;
             }
 
-            /* Closed-loop counter-torque arrest: brake hard against spin inertia,
-             * but stop counter-torque immediately if the line is still ahead of center
-             * (pos > +2.0 on CW, pos < -2.0 on CCW) so we never kick back off the entry side. */
-            bool is_left_turn = (m->pending_turn == MAZE_DEC_LEFT);
-            bool need_counter = (m->state_ticks <= MAZE_TURN_POST_REV_TICKS);
-            if (need_counter && line_seen) {
-                if (!is_left_turn && (line_pos > 2.0f)) {
-                    need_counter = false;
-                } else if (is_left_turn && (line_pos < -2.0f)) {
-                    need_counter = false;
-                }
-            }
-
-            if (need_counter) {
-                if (is_left_turn) {
-                    out.speed_l =  MAZE_TURN_POST_REV_SPEED;
-                    out.speed_r = -MAZE_TURN_POST_REV_SPEED;
-                } else {
-                    out.speed_l = -MAZE_TURN_POST_REV_SPEED;
-                    out.speed_r =  MAZE_TURN_POST_REV_SPEED;
-                }
-            } else {
-                out.brake = true;
-            }
-
-            if (m->state_ticks >= MAZE_TURN_POST_BRAKE_TICKS) {
+            uint8_t target_ticks = (m->post_brake_target_ticks > 0U)
+                                   ? m->post_brake_target_ticks
+                                   : MAZE_TURN_POST_BRAKE_TICKS;
+            if (m->state_ticks >= target_ticks) {
                 reset_pid_state(&m->pid);
                 if (line_seen) {
                     m->last_valid_pos = line_pos;
-                } else {
-                    /* Safety net: if spin STILL overshot off the far side (0x00), force recovery
-                     * BACK toward the line (opposite the turn direction), NEVER 0.0f! */
-                    m->last_valid_pos = is_left_turn ? 3.5f : -3.5f;
+                } else if (fabsf(m->last_valid_pos) < 1.5f) {
+                    /* Only apply far-side fallback if no real exit side was observed during brake */
+                    bool was_ccw = (m->pending_turn == MAZE_DEC_LEFT) || (m->pending_turn == MAZE_DEC_BACK);
+                    m->last_valid_pos = was_ccw ? 3.5f : -3.5f;
                 }
-                m->smooth_pos              = m->last_valid_pos;
-                m->outer_edge_ticks        = (!line_seen || ((norm_mask & 0x81U) != 0U))
-                                             ? MAZE_OUTER_EDGE_HOLD_TICKS : 0U;
-                m->junc_debounce           = 0U;
-                m->dead_end_ticks          = 0U;
-                m->junction_cooldown_ticks = MAZE_JUNCTION_COOLDOWN_TICKS;
-                m->state                   = MAZE_STATE_FOLLOW;
-                m->state_ticks             = 0U;
+                m->smooth_pos         = m->last_valid_pos;
+                m->outer_edge_ticks   = (!line_seen || ((norm_mask & 0x81U) != 0U))
+                                        ? MAZE_OUTER_EDGE_HOLD_TICKS : 0U;
+                m->center_track_ticks = 0U;
+                m->junc_debounce      = 0U;
+                m->dead_end_ticks     = 0U;
+                if (m->pending_turn == MAZE_DEC_BACK) {
+                    m->junction_cooldown_ticks = MAZE_TURN_BACK_COOLDOWN_TICKS;
+                } else if (m->pending_turn == MAZE_DEC_NONE) {
+                    m->junction_cooldown_ticks = 10U;
+                } else {
+                    m->junction_cooldown_ticks = MAZE_JUNCTION_COOLDOWN_TICKS;
+                }
+                m->state       = MAZE_STATE_FOLLOW;
+                m->state_ticks = 0U;
             }
             break;
         }
 
         case MAZE_STATE_RECOVER: {
             m->state_ticks++;
-
-            if (((norm_mask & 0x3CU) != 0U) || (popcount8(norm_mask) >= 4U)) {
-                reset_pid_state(&m->pid);
-                m->last_valid_pos   = line_seen ? line_pos : 0.0f;
-                m->smooth_pos       = m->last_valid_pos;
-                m->outer_edge_ticks = ((norm_mask & 0x81U) != 0U) ? MAZE_OUTER_EDGE_HOLD_TICKS : 0U;
-                m->junc_debounce    = 0U;
-                m->dead_end_ticks   = 0U;
-                m->state            = MAZE_STATE_FOLLOW;
-                m->state_ticks      = 0U;
-                out.speed_l         = MAZE_JUNCTION_CREEP_SPEED;
-                out.speed_r         = MAZE_JUNCTION_CREEP_SPEED;
-                break;
-            }
 
             if (m->state_ticks >= LOST_LINE_FAILSAFE_TICKS) {
                 m->state      = MAZE_STATE_LOST_FAILSAFE;
@@ -866,12 +854,41 @@ static maze_step_out_t maze_step_run1(maze_solver_t *m, uint32_t t_ms, uint8_t r
                 break;
             }
 
-            if (m->last_valid_pos >= 0.0f) {
-                out.speed_l =  MAZE_RECOVER_SPEED;
-                out.speed_r = -MAZE_RECOVER_SPEED;
+            bool spin_ccw = (m->last_valid_pos < 0.0f);
+
+            /* 1) Capture on center (0x18) or wide junction bar -> brake cleanly in POST_BRAKE (no pinball!) */
+            if (((norm_mask & 0x18U) != 0U) || (popcount8(norm_mask) >= 4U)) {
+                m->pending_turn            = MAZE_DEC_NONE;
+                m->post_brake_target_ticks = MAZE_RECOVER_BRAKE_TICKS;
+                m->state                   = MAZE_STATE_POST_BRAKE;
+                m->state_ticks             = 0U;
+                if (line_seen) {
+                    m->last_valid_pos = line_pos;
+                }
+                out.brake = true;
+                break;
+            }
+
+            /* 2) Outer-edge touch -> 6 ms brake pulse + gentle capture creep */
+            bool edge_hit = spin_ccw ? ((norm_mask & 0x07U) != 0U) : ((norm_mask & 0xE0U) != 0U);
+            if (edge_hit && !m->recover_slowdown) {
+                m->recover_slowdown       = true;
+                m->turn_brake_pulse_ticks = 3U;
+            }
+
+            if (m->turn_brake_pulse_ticks > 0U) {
+                m->turn_brake_pulse_ticks--;
+                out.brake = true;
+                break;
+            }
+
+            float spin = m->recover_slowdown ? MAZE_RECOVER_CAPTURE_SPEED : MAZE_RECOVER_SPEED;
+            if (spin_ccw) {
+                out.speed_l = -spin;
+                out.speed_r =  spin;
             } else {
-                out.speed_l = -MAZE_RECOVER_SPEED;
-                out.speed_r =  MAZE_RECOVER_SPEED;
+                out.speed_l =  spin;
+                out.speed_r = -spin;
             }
             break;
         }
@@ -1015,9 +1032,11 @@ static maze_step_out_t maze_step_run2(maze_solver_t *m, uint32_t t_ms, uint8_t r
                 m->last_valid_pos = line_pos;
                 apply_pd_mixing(m, spd, line_pos, &out);
             } else {
-                /* No dead ends exist in simplified Run 2 path -> fast spin-back recovery */
-                m->state       = MAZE_STATE_RECOVER;
-                m->state_ticks = 0U;
+                /* No dead ends exist in simplified Run 2 path -> controlled braked spin-back recovery */
+                m->recover_slowdown       = false;
+                m->turn_brake_pulse_ticks = 0U;
+                m->state                  = MAZE_STATE_RECOVER;
+                m->state_ticks            = 0U;
                 if (m->last_valid_pos >= 0.0f) {
                     out.speed_l =  RUN2_RECOVER_SPEED;
                     out.speed_r = -RUN2_RECOVER_SPEED;
@@ -1100,8 +1119,9 @@ static maze_step_out_t maze_step_run2(maze_solver_t *m, uint32_t t_ms, uint8_t r
                 break;
             }
 
-            bool is_left_turn = (m->state == MAZE_STATE_TURN_LEFT);
-            bool is_back_turn = (m->state == MAZE_STATE_TURN_BACK);
+            bool is_left_turn  = (m->state == MAZE_STATE_TURN_LEFT);
+            bool is_back_turn  = (m->state == MAZE_STATE_TURN_BACK);
+            bool is_ccw_turn   = is_left_turn || is_back_turn;
             uint16_t min_ticks = is_back_turn ? MAZE_TURN_180_MIN_TICKS : RUN2_PIVOT_MIN_TICKS;
 
             /* Phase 1: Confirm bar swept completely clear of old intersection/straight line */
@@ -1116,36 +1136,34 @@ static maze_step_out_t maze_step_run2(maze_solver_t *m, uint32_t t_ms, uint8_t r
                 }
             }
 
-            /* Phase 2: Slow outer wheel on far outer touch, arrest 1 sensor before center */
+            /* Phase 2: Dead-center capture (0x18), with 6 ms brake pulse on outer-sensor touch */
             if (m->turn_left_old_line && (m->state_ticks >= min_ticks)) {
-                bool capture_hit = false;
-                if (is_left_turn) {
-                    if ((norm_mask & 0x03U) != 0U) {
-                        m->turn_slowdown = true;
-                    }
-                    capture_hit = ((norm_mask & 0x1CU) != 0U);
-                } else {
-                    if ((norm_mask & 0xC0U) != 0U) {
-                        m->turn_slowdown = true;
-                    }
-                    capture_hit = ((norm_mask & 0x38U) != 0U);
-                }
-
-                if (capture_hit) {
-                    m->state       = MAZE_STATE_POST_BRAKE;
-                    m->state_ticks = 0U;
-                    if (line_seen) {
-                        m->last_valid_pos = line_pos;
-                    }
-                    out.brake      = true;
+                if ((norm_mask & 0x18U) != 0U) {
+                    m->state                   = MAZE_STATE_POST_BRAKE;
+                    m->state_ticks             = 0U;
+                    m->post_brake_target_ticks = RUN2_POST_BRAKE_TICKS;
+                    m->last_valid_pos          = line_pos;
+                    out.brake                  = true;
                     break;
                 }
+
+                bool edge_hit = is_ccw_turn ? ((norm_mask & 0x07U) != 0U) : ((norm_mask & 0xE0U) != 0U);
+                if (edge_hit && !m->turn_slowdown) {
+                    m->turn_slowdown          = true;
+                    m->turn_brake_pulse_ticks = RUN2_PIVOT_SLOWDOWN_BRAKE_TICKS;
+                }
+            }
+
+            if (m->turn_brake_pulse_ticks > 0U) {
+                m->turn_brake_pulse_ticks--;
+                out.brake = true;
+                break;
             }
 
             if (is_back_turn) {
                 float spin = m->turn_slowdown ? MAZE_TURN_CAPTURE_SPEED : MAZE_TURN_180_SPEED;
-                out.speed_l =  spin;
-                out.speed_r = -spin;
+                out.speed_l = -spin;
+                out.speed_r =  spin;
             } else {
                 float outer = m->turn_slowdown ? m->run2_pivot_capture : m->run2_pivot_outer;
                 float inner = m->run2_pivot_inner; /* 0.0f -> DRV8833 Active Short Brake lock */
@@ -1167,39 +1185,36 @@ static maze_step_out_t maze_step_run2(maze_solver_t *m, uint32_t t_ms, uint8_t r
                 m->last_valid_pos = line_pos;
             }
 
-            if (m->state_ticks >= RUN2_POST_BRAKE_TICKS) {
+            uint8_t target_ticks = (m->post_brake_target_ticks > 0U)
+                                   ? m->post_brake_target_ticks
+                                   : RUN2_POST_BRAKE_TICKS;
+            if (m->state_ticks >= target_ticks) {
                 reset_pid_state(&m->pid);
                 if (line_seen) {
                     m->last_valid_pos = line_pos;
-                } else {
-                    m->last_valid_pos = (m->pending_turn == MAZE_DEC_LEFT) ? 3.5f : -3.5f;
+                } else if (fabsf(m->last_valid_pos) < 1.5f) {
+                    bool was_ccw = (m->pending_turn == MAZE_DEC_LEFT) || (m->pending_turn == MAZE_DEC_BACK);
+                    m->last_valid_pos = was_ccw ? 3.5f : -3.5f;
                 }
-                m->smooth_pos              = m->last_valid_pos;
-                m->junc_debounce           = 0U;
-                m->opposite_wait_ticks     = 0U;
-                m->junction_cooldown_ticks = RUN2_TURN_COOLDOWN_TICKS;
-                m->current_speed           = RUN2_EXIT_START_SPEED;
-                run2_begin_segment(m);
-                m->state                   = MAZE_STATE_FOLLOW;
-                m->state_ticks             = 0U;
+                m->smooth_pos          = m->last_valid_pos;
+                m->junc_debounce       = 0U;
+                m->opposite_wait_ticks = 0U;
+                m->current_speed       = RUN2_EXIT_START_SPEED;
+                if (m->pending_turn == MAZE_DEC_NONE) {
+                    /* Coming out of mid-segment RECOVER: keep current segment & replay_idx intact */
+                    m->junction_cooldown_ticks = 10U;
+                } else {
+                    m->junction_cooldown_ticks = RUN2_TURN_COOLDOWN_TICKS;
+                    run2_begin_segment(m);
+                }
+                m->state       = MAZE_STATE_FOLLOW;
+                m->state_ticks = 0U;
             }
             break;
         }
 
         case MAZE_STATE_RECOVER: {
             m->state_ticks++;
-
-            if (((norm_mask & 0x3CU) != 0U) || (popcount8(norm_mask) >= 4U)) {
-                reset_pid_state(&m->pid);
-                m->last_valid_pos = line_seen ? line_pos : 0.0f;
-                m->junc_debounce  = 0U;
-                m->current_speed  = RUN2_EXIT_START_SPEED;
-                m->state          = MAZE_STATE_FOLLOW;
-                m->state_ticks    = 0U;
-                out.speed_l       = m->current_speed;
-                out.speed_r       = m->current_speed;
-                break;
-            }
 
             if (m->state_ticks >= LOST_LINE_FAILSAFE_TICKS) {
                 m->state      = MAZE_STATE_LOST_FAILSAFE;
@@ -1208,12 +1223,39 @@ static maze_step_out_t maze_step_run2(maze_solver_t *m, uint32_t t_ms, uint8_t r
                 break;
             }
 
-            if (m->last_valid_pos >= 0.0f) {
-                out.speed_l =  RUN2_RECOVER_SPEED;
-                out.speed_r = -RUN2_RECOVER_SPEED;
+            bool spin_ccw = (m->last_valid_pos < 0.0f);
+
+            if (((norm_mask & 0x18U) != 0U) || (popcount8(norm_mask) >= 4U)) {
+                m->pending_turn            = MAZE_DEC_NONE;
+                m->post_brake_target_ticks = MAZE_RECOVER_BRAKE_TICKS;
+                m->state                   = MAZE_STATE_POST_BRAKE;
+                m->state_ticks             = 0U;
+                if (line_seen) {
+                    m->last_valid_pos = line_pos;
+                }
+                out.brake = true;
+                break;
+            }
+
+            bool edge_hit = spin_ccw ? ((norm_mask & 0x07U) != 0U) : ((norm_mask & 0xE0U) != 0U);
+            if (edge_hit && !m->recover_slowdown) {
+                m->recover_slowdown       = true;
+                m->turn_brake_pulse_ticks = 3U;
+            }
+
+            if (m->turn_brake_pulse_ticks > 0U) {
+                m->turn_brake_pulse_ticks--;
+                out.brake = true;
+                break;
+            }
+
+            float spin = m->recover_slowdown ? MAZE_RECOVER_CAPTURE_SPEED : RUN2_RECOVER_SPEED;
+            if (spin_ccw) {
+                out.speed_l = -spin;
+                out.speed_r =  spin;
             } else {
-                out.speed_l = -RUN2_RECOVER_SPEED;
-                out.speed_r =  RUN2_RECOVER_SPEED;
+                out.speed_l =  spin;
+                out.speed_r = -spin;
             }
             break;
         }
