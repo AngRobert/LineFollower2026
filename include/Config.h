@@ -12,18 +12,18 @@
 
 /* ---- Hardware Bring-Up Polarity & Wiring Macros (flip 0 <-> 1 if inverted) ---- */
 #define SENSOR_INVERT_POLARITY       0U        /* 0: black tape = 1; 1: black tape = 0 */
-#define SENSOR_REVERSE_ORDER         0U        /* 0: S10=left..S17=right; 1: S17=left..S10=right */
-#define MOTOR_SWAP_LR                0U        /* 0: Left -> U3/J12 (M2), Right -> U2/J11 (M1) */
-#define MOTOR_LEFT_INVERT            0U        /* 0: U3/J12 forward */
-#define MOTOR_RIGHT_INVERT           1U        /* 1: invert U2/J11 so it drives forward */
+#define SENSOR_REVERSE_ORDER         1U        /* 1: S17 = physical Left .. S10 = physical Right */
+#define MOTOR_SWAP_LR                1U        /* 1: speed_left -> U2/J11 (phys Left), speed_right -> U3/J12 (phys Right) */
+#define MOTOR_LEFT_INVERT            1U        /* 1: invert U2/J11 (phys Left) so it drives forward */
+#define MOTOR_RIGHT_INVERT           0U        /* 0: U3/J12 (phys Right) drives forward */
 
 /* ---- SRAM Flight Recorder (LPUART4 USB-VCOM dump in IDLE) ---- */
 #define LOG_DECIMATE_TICKS           2U        /* Record every 2nd tick @ 500 Hz = 250 Hz (4 ms/sample) */
 #define LOG_MAX_SAMPLES              8192U     /* 8192 * 16 B = 128 KB SRAM (~32.7 s per run) */
 
 /* ---- Line Follower Safety & Control Constants ---- */
-#define LINE_MIN_INNER_SPEED         0.0f      /* Lower clamp on inner wheel during slow-inner-wheel mixing (0 = active brake) */
-#define LINE_PID_D_ALPHA             0.15f     /* 1st-order LPF alpha on derivative term to smooth discrete 8-bit steps */
+#define LINE_MIN_INNER_SPEED         -30.0f    /* Allow inner wheel reverse on outer sensors to catch sharp re-entry */
+#define LINE_PID_D_ALPHA             0.12f     /* 1st-order LPF alpha on derivative term to smooth discrete 8-bit steps */
 #define LOST_LINE_FAILSAFE_TICKS     250U      /* 250 ticks @ 500 Hz = 500 ms overshoot recovery before HbridgeBrake() failsafe */
 
 /* ---- Classic Right-Hand Rule (RSLB) Maze Solver Constants ---- */
@@ -40,16 +40,17 @@
 #define MAZE_JUNCTION_COOLDOWN_TICKS     40U   /* 40 ticks (80 ms) post-turn junction blanking */
 
 #define MAZE_DEAD_END_CONFIRM_TICKS      12U   /* 12 ticks (24 ms) all-white from center tracking -> dead end (B) */
-#define MAZE_DEAD_END_CENTER_THRESH      2.2f  /* |last_valid_pos| <= 2.2 -> dead end; > 2.2 -> outer overshoot recovery */
+#define MAZE_DEAD_END_CENTER_THRESH      1.2f  /* |last_valid_pos| <= 1.2 -> dead end; > 1.2 -> outer overshoot recovery */
 
 #define MAZE_TURN_PRE_BRAKE_TICKS        25U   /* 25 ticks (50 ms) active short brake before spinning */
-#define MAZE_TURN_POST_BRAKE_TICKS       25U   /* 25 ticks (50 ms) active short brake after capturing target line */
-#define MAZE_TURN_SPEED                  40.0f /* In-place spin speed (%) while sweeping toward branch */
-#define MAZE_TURN_CAPTURE_SPEED          28.0f /* Slower spin speed (%) once outer sensor spots incoming branch */
-#define MAZE_TURN_90_MIN_TICKS           40U   /* 40 ticks (80 ms) min blind spin before capturing 90-deg branch */
-#define MAZE_TURN_180_MIN_TICKS          75U   /* 75 ticks (150 ms) min blind spin before capturing 180-deg return line */
+#define MAZE_TURN_POST_BRAKE_TICKS       20U   /* 20 ticks (40 ms) active short brake after capturing target line */
+#define MAZE_TURN_SPEED                  60.0f /* In-place spin speed (%) while sweeping toward 90-deg branch */
+#define MAZE_TURN_180_SPEED              72.0f /* Faster in-place spin speed (%) for 180-deg dead-end U-turns */
+#define MAZE_TURN_CAPTURE_SPEED          42.0f /* Slower spin speed (%) once outer sensor spots incoming branch */
+#define MAZE_TURN_90_MIN_TICKS           20U   /* 20 ticks (40 ms) min blind spin before capturing 90-deg branch */
+#define MAZE_TURN_180_MIN_TICKS          40U   /* 40 ticks (80 ms) min blind spin before capturing 180-deg return line */
 #define MAZE_TURN_TIMEOUT_TICKS          750U  /* 750 ticks (1500 ms) failsafe timeout if no line found during spin */
-#define MAZE_RECOVER_SPEED               36.0f /* Spin-back speed (%) during outer-sensor overshoot recovery */
+#define MAZE_RECOVER_SPEED               55.0f /* Spin-back speed (%) during outer-sensor overshoot recovery */
 
 /* ---- Run 2 Maximum-Speed Replay Constants ---- */
 #define RUN2_REF_SPEED                   45.0f /* Normalization speed (%) for Run 1 segment durations */
@@ -83,8 +84,8 @@
 #define RUN2_P1_PIVOT_OUTER_SPEED        85.0f /* Outer wheel (%) during 1-wheel pivot */
 #define RUN2_P1_PIVOT_INNER_SPEED        0.0f  /* Inner wheel (%) = 0.0f -> DRV8833 Active Short Brake lock */
 #define RUN2_P1_PIVOT_CAPTURE_SPEED      50.0f /* Slowdown outer wheel (%) once outer sensor spots branch */
-#define RUN2_P1_KP                       20.0f
-#define RUN2_P1_KD                       0.30f
+#define RUN2_P1_KP                       28.0f
+#define RUN2_P1_KD                       0.40f
 
 /* Run 2 Preset 2 (Double-blink LED_RED): Fast-Safe Replay (hold SW2 1 s in IDLE) */
 #define RUN2_P2_ENTRY_SPEED              55.0f
@@ -94,23 +95,35 @@
 #define RUN2_P2_PIVOT_OUTER_SPEED        72.0f
 #define RUN2_P2_PIVOT_INNER_SPEED        0.0f
 #define RUN2_P2_PIVOT_CAPTURE_SPEED      42.0f
-#define RUN2_P2_KP                       17.0f
-#define RUN2_P2_KD                       0.25f
+#define RUN2_P2_KP                       22.0f
+#define RUN2_P2_KD                       0.30f
 
 /* ---- Parameter Presets (Filtered PD: Ki = 0, LPF on D) ---- */
 /* Preset 1 (LED_RED OFF): Classic reliable Run 1 maze exploration speed */
 #define PRESET1_DRIVE_SCALE          1.0f
 #define PRESET1_MOTOR_ENABLE         1U
 #define PRESET1_BASE_SPEED           45.0f
-#define PRESET1_KP                   14.0f
-#define PRESET1_KD                   0.18f
+#define PRESET1_KP                   18.0f
+#define PRESET1_KD                   0.22f
+#define PRESET1_D_ALPHA              LINE_PID_D_ALPHA
 
 /* Preset 2 (LED_RED ON): Extra-safe slow fallback speed via 1 s SW2 hold */
 #define PRESET2_DRIVE_SCALE          1.0f
 #define PRESET2_MOTOR_ENABLE         1U
 #define PRESET2_BASE_SPEED           35.0f
-#define PRESET2_KP                   11.0f
-#define PRESET2_KD                   0.14f
+#define PRESET2_KP                   14.0f
+#define PRESET2_KD                   0.16f
+#define PRESET2_D_ALPHA              LINE_PID_D_ALPHA
+
+/* ---- Wireless ESP-NOW Telemetry UART (LP_FLEXCOMM2 / LPUART2 on J9[5] TX / J9[9] RX) ---- */
+#define TELEM_LPUART_BASE            LPUART2
+#define TELEM_LPUART_INSTANCE        2U
+#define TELEM_LPUART_IRQN            LP_FLEXCOMM2_IRQn
+#define TELEM_LPUART_IRQ_PRIORITY    3U
+#define TELEM_LPUART_CLK_HZ          12000000U
+#define TELEM_UART_BAUD              230400U
+#define TELEM_DEFAULT_RATE_HZ        25U
+#define TELEM_MAX_RATE_HZ            50U
 
 /* ---- Robot States ---- */
 #define STATE_IDLE                   0U
@@ -122,6 +135,7 @@ typedef struct {
     float   base_speed;      /* Straight-line cruise speed (0..100%) */
     float   kp;              /* Proportional gain */
     float   kd;              /* Filtered derivative gain (Ki = 0) */
+    float   d_alpha;         /* Derivative LPF alpha (0.01..1.00) */
     uint8_t motor_enable;    /* 1 = motors enabled, 0 = disabled */
     uint8_t state;           /* STATE_IDLE or STATE_RUNNING */
     uint8_t active_preset;   /* 1 = Preset 1, 2 = Preset 2 */

@@ -412,8 +412,8 @@ static void start_turn_state_run1(maze_solver_t *m, uint8_t norm_mask, maze_step
         out->speed_r =  MAZE_TURN_SPEED;
     } else {
         m->state     = MAZE_STATE_TURN_BACK;
-        out->speed_l =  MAZE_TURN_SPEED;
-        out->speed_r = -MAZE_TURN_SPEED;
+        out->speed_l =  MAZE_TURN_180_SPEED;
+        out->speed_r = -MAZE_TURN_180_SPEED;
     }
 }
 
@@ -435,8 +435,8 @@ static void start_pivot_state_run2(maze_solver_t *m, maze_step_out_t *out)
         out->speed_r = m->run2_pivot_outer;
     } else {
         m->state     = MAZE_STATE_TURN_BACK;
-        out->speed_l =  MAZE_TURN_SPEED;
-        out->speed_r = -MAZE_TURN_SPEED;
+        out->speed_l =  MAZE_TURN_180_SPEED;
+        out->speed_r = -MAZE_TURN_180_SPEED;
     }
 }
 
@@ -736,7 +736,10 @@ static maze_step_out_t maze_step_run1(maze_solver_t *m, uint32_t t_ms, uint8_t r
                 }
             }
 
-            float spin = m->turn_slowdown ? MAZE_TURN_CAPTURE_SPEED : MAZE_TURN_SPEED;
+            float base_spin = (m->state == MAZE_STATE_TURN_BACK)
+                              ? MAZE_TURN_180_SPEED
+                              : MAZE_TURN_SPEED;
+            float spin = m->turn_slowdown ? MAZE_TURN_CAPTURE_SPEED : base_spin;
             if (is_left_turn) {
                 out.speed_l = -spin;
                 out.speed_r =  spin;
@@ -1053,7 +1056,7 @@ static maze_step_out_t maze_step_run2(maze_solver_t *m, uint32_t t_ms, uint8_t r
             }
 
             if (is_back_turn) {
-                float spin = m->turn_slowdown ? MAZE_TURN_CAPTURE_SPEED : MAZE_TURN_SPEED;
+                float spin = m->turn_slowdown ? MAZE_TURN_CAPTURE_SPEED : MAZE_TURN_180_SPEED;
                 out.speed_l =  spin;
                 out.speed_r = -spin;
             } else {
