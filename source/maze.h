@@ -90,6 +90,8 @@ typedef struct {
     uint8_t           junc_debounce;
     uint16_t          dead_end_ticks;
     uint8_t           opposite_wait_ticks;
+    float             smooth_pos;
+    uint8_t           outer_edge_ticks;
 
     /* Run 1 junction classification & segment timing */
     uint32_t          junc_start_ms;
