@@ -129,11 +129,13 @@ typedef struct {
     /* Run 2 high-speed replay runtime state */
     uint16_t          replay_idx;
     uint8_t           run2_preset;
+    uint8_t           boost_offcenter_div;
     float             current_speed;
     float             seg_entry_speed;
     float             seg_boost_speed;
     uint16_t          seg_boost_ticks;
     float             run2_entry_speed;
+    float             run2_s_tight_speed;
     float             run2_med_speed;
     float             run2_s_speed;
     float             run2_boost_speed;
