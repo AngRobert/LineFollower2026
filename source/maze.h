@@ -15,7 +15,6 @@ typedef enum {
     MAZE_STATE_FOLLOW = 0,
     MAZE_STATE_JUNC_CROSS,
     MAZE_STATE_JUNC_CENTER,
-    MAZE_STATE_DEAD_END_ADVANCE,
     MAZE_STATE_PRE_BRAKE,
     MAZE_STATE_TURN_RIGHT,
     MAZE_STATE_TURN_LEFT,
@@ -95,15 +94,17 @@ typedef struct {
     uint8_t           outer_edge_ticks;
     uint8_t           center_track_ticks;
     uint8_t           post_brake_target_ticks;
-    uint8_t           dead_end_obst_cnt;
 
-    /* Run 1 junction classification & segment timing */
+    /* Run 1 junction classification, high-speed entry brake & segment timing */
     uint32_t          junc_start_ms;
     uint8_t           junc_trig_raw;
     uint8_t           junc_trig_norm;
     bool              saw_left;
     bool              saw_right;
     uint16_t          all_black_cnt;
+    uint16_t          junc_cross_ticks;
+    uint8_t           junc_entry_brake_ticks;
+    float             junc_entry_speed;
     uint8_t           clear_cnt;
     uint8_t           straight_cnt;
     uint32_t          follow_ticks_accum;
@@ -128,7 +129,7 @@ typedef struct {
     uint16_t          seg_ms[MAZE_MAX_PATH];
     uint16_t          finish_seg_ms;
 
-    /* Run 2 high-speed replay runtime state */
+    /* Shared speed ramp & Run 2 high-speed replay runtime state */
     uint16_t          replay_idx;
     uint8_t           run2_preset;
     float             current_speed;
@@ -139,9 +140,9 @@ typedef struct {
     float             run2_med_speed;
     float             run2_s_speed;
     float             run2_boost_speed;
-    float             run2_pivot_outer;
-    float             run2_pivot_inner;
-    float             run2_pivot_capture;
+    float             run2_turn_fast;
+    float             run2_turn_approach;
+    float             run2_turn_capture;
 
     /* SRAM Junction Event Table (populated per run) */
     maze_junc_event_t events[MAZE_MAX_EVENTS];
