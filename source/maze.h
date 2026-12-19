@@ -108,6 +108,9 @@ typedef struct {
     bool              turn_left_old_line;
     uint8_t           turn_off_line_cnt;
     bool              turn_slowdown;
+    float             post_best_pos;
+    bool              post_has_best_pos;
+    bool              post_brake_latched;
 
     /* Stored path (raw exploration history + online simplified shortest path) */
     char              raw_path[MAZE_MAX_PATH + 1U];

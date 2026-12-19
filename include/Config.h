@@ -14,7 +14,7 @@
 #define SENSOR_INVERT_POLARITY       0U        /* 0: black tape = 1; 1: black tape = 0 */
 #define SENSOR_REVERSE_ORDER         1U        /* 1: S17 = physical Left .. S10 = physical Right */
 #define MOTOR_SWAP_LR                1U        /* 1: speed_left -> U2/J11 (phys Left), speed_right -> U3/J12 (phys Right) */
-#define MOTOR_LEFT_INVERT            1U        /* 1: invert U2/J11 (phys Left) so it drives forward */
+#define MOTOR_LEFT_INVERT            0U        /* 0: U2/J11 (phys Left) wires swapped -> both motors drive forward in Slow Decay */
 #define MOTOR_RIGHT_INVERT           0U        /* 0: U3/J12 (phys Right) drives forward */
 
 /* ---- SRAM Flight Recorder (LPUART4 USB-VCOM dump in IDLE) ---- */
@@ -47,8 +47,8 @@
 #define MAZE_TURN_PRE_REV_TICKS          6U    /* 6 ticks (12 ms) forward-kill reverse pulse to arrest slide at 65-100% */
 #define MAZE_TURN_PRE_REV_SPEED          28.0f /* Reverse pulse (%) during first phase of PRE_BRAKE */
 #define MAZE_TURN_POST_BRAKE_TICKS       22U   /* 22 ticks (44 ms) total post-turn settle (counter-torque + short brake) */
-#define MAZE_TURN_POST_REV_TICKS         12U   /* Up to 12 ticks (24 ms) closed-loop counter-torque to kill spin inertia */
-#define MAZE_TURN_POST_REV_SPEED         42.0f /* Counter-torque arrest strength (%) during first phase of POST_BRAKE */
+#define MAZE_TURN_POST_REV_TICKS         10U   /* Up to 10 ticks (20 ms) closed-loop counter-torque (auto-latches on arrest) */
+#define MAZE_TURN_POST_REV_SPEED         35.0f /* Counter-torque arrest strength (%) for symmetric Slow/Fast decay turns */
 #define MAZE_TURN_SPEED                  60.0f /* In-place spin speed (%) while sweeping toward 90-deg branch */
 #define MAZE_TURN_180_SPEED              64.0f /* Fast controlled spin speed (%) for 180-deg dead-end U-turns */
 #define MAZE_TURN_CAPTURE_SPEED          24.0f /* Slow capture speed (%) once outer sensor spots incoming branch */
