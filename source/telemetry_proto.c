@@ -460,3 +460,321 @@ size_t telem_format_cfg(char *out, size_t cap,
 
     return fmt_finish(&w);
 }
+
+/* -------------------------------------------------------------------------
+ * Command Dispatcher & IDLE-Only Safety Interlocks
+ * ------------------------------------------------------------------------- */
+
+typedef enum {
+    CMD_UNKNOWN = 0,
+    CMD_STOP,
+    CMD_START,
+    CMD_KP,
+    CMD_KD,
+    CMD_ALPHA,
+    CMD_SPD,
+    CMD_SCALE,
+    CMD_PRESET,
+    CMD_RATE,
+    CMD_GET,
+    CMD_PING
+} telem_cmd_id_t;
+
+static bool is_cmd_space(char c)
+{
+    return (c == ' ') || (c == '\t');
+}
+
+static char ascii_tolower(char c)
+{
+    if ((c >= 'A') && (c <= 'Z')) {
+        return (char)(c + ('a' - 'A'));
+    }
+    return c;
+}
+
+static bool tok_ieq(const char *tok, size_t len, const char *lit)
+{
+    size_t i = 0U;
+    while (lit[i] != '\0') {
+        if (i >= len) {
+            return false;
+        }
+        if (ascii_tolower(tok[i]) != lit[i]) {
+            return false;
+        }
+        i++;
+    }
+    return (i == len);
+}
+
+static telem_cmd_id_t match_cmd_verb(const char *verb, size_t len)
+{
+    if (tok_ieq(verb, len, "stop")) {
+        return CMD_STOP;
+    }
+    if (tok_ieq(verb, len, "start")) {
+        return CMD_START;
+    }
+    if (tok_ieq(verb, len, "kp")) {
+        return CMD_KP;
+    }
+    if (tok_ieq(verb, len, "kd")) {
+        return CMD_KD;
+    }
+    if (tok_ieq(verb, len, "alpha")) {
+        return CMD_ALPHA;
+    }
+    if (tok_ieq(verb, len, "spd")) {
+        return CMD_SPD;
+    }
+    if (tok_ieq(verb, len, "scale")) {
+        return CMD_SCALE;
+    }
+    if (tok_ieq(verb, len, "preset")) {
+        return CMD_PRESET;
+    }
+    if (tok_ieq(verb, len, "rate")) {
+        return CMD_RATE;
+    }
+    if (tok_ieq(verb, len, "get")) {
+        return CMD_GET;
+    }
+    if (tok_ieq(verb, len, "ping")) {
+        return CMD_PING;
+    }
+    return CMD_UNKNOWN;
+}
+
+static bool cmd_requires_idle(telem_cmd_id_t id)
+{
+    switch (id) {
+        case CMD_START:
+        case CMD_KP:
+        case CMD_KD:
+        case CMD_ALPHA:
+        case CMD_SPD:
+        case CMD_SCALE:
+        case CMD_PRESET:
+            return true;
+        default:
+            return false;
+    }
+}
+
+static bool cmd_takes_arg(telem_cmd_id_t id)
+{
+    switch (id) {
+        case CMD_KP:
+        case CMD_KD:
+        case CMD_ALPHA:
+        case CMD_SPD:
+        case CMD_SCALE:
+        case CMD_PRESET:
+        case CMD_RATE:
+            return true;
+        default:
+            return false;
+    }
+}
+
+static size_t fmt_reply_str(char *reply, size_t reply_cap, const char *s)
+{
+    fmt_writer_t w = { reply, reply_cap, 0U, (reply == NULL) || (reply_cap == 0U) };
+    fmt_str(&w, s);
+    return fmt_finish(&w);
+}
+
+static size_t fmt_reply_ok_fixed(char *reply, size_t reply_cap, const char *key, float val)
+{
+    fmt_writer_t w = { reply, reply_cap, 0U, (reply == NULL) || (reply_cap == 0U) };
+    fmt_str(&w, "OK ");
+    fmt_str(&w, key);
+    fmt_char(&w, '=');
+    fmt_fixed(&w, val, 2U);
+    fmt_char(&w, '\n');
+    return fmt_finish(&w);
+}
+
+static size_t fmt_reply_ok_u32(char *reply, size_t reply_cap, const char *key, uint32_t val)
+{
+    fmt_writer_t w = { reply, reply_cap, 0U, (reply == NULL) || (reply_cap == 0U) };
+    fmt_str(&w, "OK ");
+    fmt_str(&w, key);
+    fmt_char(&w, '=');
+    fmt_u32(&w, val);
+    fmt_char(&w, '\n');
+    return fmt_finish(&w);
+}
+
+size_t telem_handle_command(const char *cmd_line,
+                            telem_state_t *state,
+                            telem_actions_t *actions,
+                            char *reply, size_t reply_cap)
+{
+    if ((state == NULL) || (actions == NULL)) {
+        if ((reply != NULL) && (reply_cap > 0U)) {
+            reply[0] = '\0';
+        }
+        return 0U;
+    }
+    if (cmd_line == NULL) {
+        return fmt_reply_str(reply, reply_cap, "ERR CMD\n");
+    }
+
+    const char *p = cmd_line;
+    while (is_cmd_space(*p)) {
+        p++;
+    }
+    if (*p == '\0') {
+        return fmt_reply_str(reply, reply_cap, "ERR CMD\n");
+    }
+
+    const char *verb = p;
+    while ((*p != '\0') && !is_cmd_space(*p)) {
+        p++;
+    }
+    size_t verb_len = (size_t)(p - verb);
+
+    while (is_cmd_space(*p)) {
+        p++;
+    }
+
+    const char *arg = NULL;
+    size_t arg_len = 0U;
+    bool has_arg = false;
+    bool has_extra = false;
+
+    if (*p != '\0') {
+        has_arg = true;
+        arg = p;
+        while ((*p != '\0') && !is_cmd_space(*p)) {
+            p++;
+        }
+        arg_len = (size_t)(p - arg);
+
+        while (is_cmd_space(*p)) {
+            p++;
+        }
+        if (*p != '\0') {
+            has_extra = true;
+        }
+    }
+
+    telem_cmd_id_t cmd = match_cmd_verb(verb, verb_len);
+    if (cmd == CMD_UNKNOWN) {
+        return fmt_reply_str(reply, reply_cap, "ERR CMD\n");
+    }
+
+    if (state->running && cmd_requires_idle(cmd)) {
+        return fmt_reply_str(reply, reply_cap, "ERR RUNNING\n");
+    }
+
+    char arg_buf[TELEM_MAX_CMD_LEN + 1U];
+    if (cmd_takes_arg(cmd)) {
+        if (!has_arg || has_extra || (arg_len >= sizeof(arg_buf))) {
+            return fmt_reply_str(reply, reply_cap, "ERR RANGE\n");
+        }
+        for (size_t i = 0U; i < arg_len; i++) {
+            arg_buf[i] = arg[i];
+        }
+        arg_buf[arg_len] = '\0';
+    } else {
+        if (has_arg) {
+            return fmt_reply_str(reply, reply_cap, "ERR RANGE\n");
+        }
+    }
+
+    switch (cmd) {
+        case CMD_STOP:
+            actions->req_stop = true;
+            return fmt_reply_str(reply, reply_cap, "OK st=IDLE\n");
+
+        case CMD_START:
+            actions->req_start = true;
+            return fmt_reply_str(reply, reply_cap, "OK st=RUN\n");
+
+        case CMD_PING:
+            return fmt_reply_str(reply, reply_cap, "PONG\n");
+
+        case CMD_GET:
+            return telem_format_cfg(reply, reply_cap,
+                                    state->running, state->active_preset,
+                                    state->base_speed, state->kp, state->kd,
+                                    state->d_alpha, state->drive_scale,
+                                    state->rate_hz, state->tx_drops);
+
+        case CMD_KP: {
+            float v = 0.0f;
+            if (!telem_parse_float(arg_buf, &v) || (v < 0.0f) || (v > 200.0f)) {
+                return fmt_reply_str(reply, reply_cap, "ERR RANGE\n");
+            }
+            state->kp = v;
+            actions->params_changed = true;
+            return fmt_reply_ok_fixed(reply, reply_cap, "kp", v);
+        }
+
+        case CMD_KD: {
+            float v = 0.0f;
+            if (!telem_parse_float(arg_buf, &v) || (v < 0.0f) || (v > 50.0f)) {
+                return fmt_reply_str(reply, reply_cap, "ERR RANGE\n");
+            }
+            state->kd = v;
+            actions->params_changed = true;
+            return fmt_reply_ok_fixed(reply, reply_cap, "kd", v);
+        }
+
+        case CMD_ALPHA: {
+            float v = 0.0f;
+            if (!telem_parse_float(arg_buf, &v) || (v < 0.01f) || (v > 1.00f)) {
+                return fmt_reply_str(reply, reply_cap, "ERR RANGE\n");
+            }
+            state->d_alpha = v;
+            actions->params_changed = true;
+            return fmt_reply_ok_fixed(reply, reply_cap, "a", v);
+        }
+
+        case CMD_SPD: {
+            float v = 0.0f;
+            if (!telem_parse_float(arg_buf, &v) || (v < 0.0f) || (v > 100.0f)) {
+                return fmt_reply_str(reply, reply_cap, "ERR RANGE\n");
+            }
+            state->base_speed = v;
+            actions->params_changed = true;
+            return fmt_reply_ok_fixed(reply, reply_cap, "spd", v);
+        }
+
+        case CMD_SCALE: {
+            float v = 0.0f;
+            if (!telem_parse_float(arg_buf, &v) || (v < 0.10f) || (v > 1.00f)) {
+                return fmt_reply_str(reply, reply_cap, "ERR RANGE\n");
+            }
+            state->drive_scale = v;
+            actions->params_changed = true;
+            return fmt_reply_ok_fixed(reply, reply_cap, "sc", v);
+        }
+
+        case CMD_PRESET: {
+            uint32_t u = 0U;
+            if (!telem_parse_u32(arg_buf, &u) || ((u != 1U) && (u != 2U))) {
+                return fmt_reply_str(reply, reply_cap, "ERR RANGE\n");
+            }
+            actions->req_preset = (uint8_t)u;
+            return fmt_reply_ok_u32(reply, reply_cap, "p", u);
+        }
+
+        case CMD_RATE: {
+            uint32_t u = 0U;
+            if (!telem_parse_u32(arg_buf, &u) || (u > 50U)) {
+                return fmt_reply_str(reply, reply_cap, "ERR RANGE\n");
+            }
+            state->rate_hz = (uint8_t)u;
+            actions->rate_changed = true;
+            actions->new_rate_hz = (uint8_t)u;
+            return fmt_reply_ok_u32(reply, reply_cap, "rate", u);
+        }
+
+        default:
+            return fmt_reply_str(reply, reply_cap, "ERR CMD\n");
+    }
+}

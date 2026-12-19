@@ -54,4 +54,30 @@ size_t telem_format_cfg(char *out, size_t cap,
                         float d_alpha, float drive_scale,
                         uint8_t rate_hz, uint32_t tx_drops);
 
+typedef struct {
+    float drive_scale;
+    float base_speed;
+    float kp;
+    float kd;
+    float d_alpha;
+    uint8_t active_preset;
+    bool running;
+    uint8_t rate_hz;
+    uint32_t tx_drops;
+} telem_state_t;
+
+typedef struct {
+    bool req_stop;
+    bool req_start;
+    uint8_t req_preset; /* 0=none, 1 or 2 */
+    bool params_changed;
+    bool rate_changed;
+    uint8_t new_rate_hz;
+} telem_actions_t;
+
+size_t telem_handle_command(const char *cmd_line,
+                            telem_state_t *state,
+                            telem_actions_t *actions,
+                            char *reply, size_t reply_cap);
+
 #endif /* TELEMETRY_PROTO_H */

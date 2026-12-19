@@ -269,12 +269,346 @@ static void test_fixed_point_parse_and_format(void)
     assert(strcmp(buf, exp_cfg) == 0);
 }
 
+static telem_state_t make_default_state(bool running)
+{
+    telem_state_t s;
+    s.drive_scale = 1.0f;
+    s.base_speed = 80.0f;
+    s.kp = 28.5f;
+    s.kd = 0.8f;
+    s.d_alpha = 0.2f;
+    s.active_preset = 1U;
+    s.running = running;
+    s.rate_hz = 25U;
+    s.tx_drops = 3U;
+    return s;
+}
+
+static void assert_reply(size_t n, const char *reply, const char *expected)
+{
+    assert(n == strlen(expected));
+    assert(strcmp(reply, expected) == 0);
+}
+
+static void test_cmd_idle_mutations_and_bounds(void)
+{
+    telem_state_t s;
+    telem_actions_t a;
+    char reply[128];
+    size_t n;
+
+    /* kp: 0.00..200.00 */
+    s = make_default_state(false);
+    memset(&a, 0, sizeof(a));
+    n = telem_handle_command("kp 0.00", &s, &a, reply, sizeof(reply));
+    assert_reply(n, reply, "OK kp=0.00\n");
+    assert(float_near(s.kp, 0.0f, 1e-5f) && a.params_changed);
+
+    memset(&a, 0, sizeof(a));
+    n = telem_handle_command("kp 200.00", &s, &a, reply, sizeof(reply));
+    assert_reply(n, reply, "OK kp=200.00\n");
+    assert(float_near(s.kp, 200.0f, 1e-4f) && a.params_changed);
+
+    const char *bad_kp[] = { "kp -0.01", "kp 200.001", "kp 200.01", "kp 25abc", "kp", "kp 10 20" };
+    for (size_t i = 0U; i < sizeof(bad_kp) / sizeof(bad_kp[0]); i++) {
+        memset(&a, 0, sizeof(a));
+        n = telem_handle_command(bad_kp[i], &s, &a, reply, sizeof(reply));
+        assert_reply(n, reply, "ERR RANGE\n");
+        assert(float_near(s.kp, 200.0f, 1e-4f) && !a.params_changed);
+    }
+
+    /* kd: 0.00..50.00 */
+    s = make_default_state(false);
+    memset(&a, 0, sizeof(a));
+    n = telem_handle_command("kd 0.00", &s, &a, reply, sizeof(reply));
+    assert_reply(n, reply, "OK kd=0.00\n");
+    assert(float_near(s.kd, 0.0f, 1e-5f) && a.params_changed);
+
+    memset(&a, 0, sizeof(a));
+    n = telem_handle_command("kd 50.00", &s, &a, reply, sizeof(reply));
+    assert_reply(n, reply, "OK kd=50.00\n");
+    assert(float_near(s.kd, 50.0f, 1e-4f) && a.params_changed);
+
+    const char *bad_kd[] = { "kd -1", "kd 50.01", "kd 1x", "kd", "kd 1 2" };
+    for (size_t i = 0U; i < sizeof(bad_kd) / sizeof(bad_kd[0]); i++) {
+        memset(&a, 0, sizeof(a));
+        n = telem_handle_command(bad_kd[i], &s, &a, reply, sizeof(reply));
+        assert_reply(n, reply, "ERR RANGE\n");
+        assert(float_near(s.kd, 50.0f, 1e-4f) && !a.params_changed);
+    }
+
+    /* alpha: 0.01..1.00 */
+    s = make_default_state(false);
+    memset(&a, 0, sizeof(a));
+    n = telem_handle_command("alpha 0.01", &s, &a, reply, sizeof(reply));
+    assert_reply(n, reply, "OK a=0.01\n");
+    assert(float_near(s.d_alpha, 0.01f, 1e-5f) && a.params_changed);
+
+    memset(&a, 0, sizeof(a));
+    n = telem_handle_command("alpha 0.010", &s, &a, reply, sizeof(reply));
+    assert_reply(n, reply, "OK a=0.01\n");
+    assert(float_near(s.d_alpha, 0.01f, 1e-5f) && a.params_changed);
+
+    memset(&a, 0, sizeof(a));
+    n = telem_handle_command("alpha 1.00", &s, &a, reply, sizeof(reply));
+    assert_reply(n, reply, "OK a=1.00\n");
+    assert(float_near(s.d_alpha, 1.0f, 1e-5f) && a.params_changed);
+
+    const char *bad_alpha[] = { "alpha 0.00", "alpha 0.009", "alpha 1.001", "alpha 1.01", "alpha -0.1", "alpha", "alpha 0.2 0.3" };
+    for (size_t i = 0U; i < sizeof(bad_alpha) / sizeof(bad_alpha[0]); i++) {
+        memset(&a, 0, sizeof(a));
+        n = telem_handle_command(bad_alpha[i], &s, &a, reply, sizeof(reply));
+        assert_reply(n, reply, "ERR RANGE\n");
+        assert(float_near(s.d_alpha, 1.0f, 1e-5f) && !a.params_changed);
+    }
+
+    /* spd: 0.0..100.0 */
+    s = make_default_state(false);
+    memset(&a, 0, sizeof(a));
+    n = telem_handle_command("spd 0.0", &s, &a, reply, sizeof(reply));
+    assert_reply(n, reply, "OK spd=0.00\n");
+    assert(float_near(s.base_speed, 0.0f, 1e-5f) && a.params_changed);
+
+    memset(&a, 0, sizeof(a));
+    n = telem_handle_command("spd 100.0", &s, &a, reply, sizeof(reply));
+    assert_reply(n, reply, "OK spd=100.00\n");
+    assert(float_near(s.base_speed, 100.0f, 1e-4f) && a.params_changed);
+
+    const char *bad_spd[] = { "spd -0.1", "spd 100.1", "spd fast", "spd", "spd 50 60" };
+    for (size_t i = 0U; i < sizeof(bad_spd) / sizeof(bad_spd[0]); i++) {
+        memset(&a, 0, sizeof(a));
+        n = telem_handle_command(bad_spd[i], &s, &a, reply, sizeof(reply));
+        assert_reply(n, reply, "ERR RANGE\n");
+        assert(float_near(s.base_speed, 100.0f, 1e-4f) && !a.params_changed);
+    }
+
+    /* scale: 0.10..1.00 */
+    s = make_default_state(false);
+    memset(&a, 0, sizeof(a));
+    n = telem_handle_command("scale 0.10", &s, &a, reply, sizeof(reply));
+    assert_reply(n, reply, "OK sc=0.10\n");
+    assert(float_near(s.drive_scale, 0.10f, 1e-5f) && a.params_changed);
+
+    memset(&a, 0, sizeof(a));
+    n = telem_handle_command("scale 0.100", &s, &a, reply, sizeof(reply));
+    assert_reply(n, reply, "OK sc=0.10\n");
+    assert(float_near(s.drive_scale, 0.10f, 1e-5f) && a.params_changed);
+
+    memset(&a, 0, sizeof(a));
+    n = telem_handle_command("scale 1.00", &s, &a, reply, sizeof(reply));
+    assert_reply(n, reply, "OK sc=1.00\n");
+    assert(float_near(s.drive_scale, 1.0f, 1e-5f) && a.params_changed);
+
+    const char *bad_scale[] = { "scale 0.09", "scale 0.099", "scale 1.001", "scale 1.01", "scale x", "scale", "scale 0.5 0.6" };
+    for (size_t i = 0U; i < sizeof(bad_scale) / sizeof(bad_scale[0]); i++) {
+        memset(&a, 0, sizeof(a));
+        n = telem_handle_command(bad_scale[i], &s, &a, reply, sizeof(reply));
+        assert_reply(n, reply, "ERR RANGE\n");
+        assert(float_near(s.drive_scale, 1.0f, 1e-5f) && !a.params_changed);
+    }
+
+    /* preset: 1 or 2 only; does not mutate state.active_preset or params_changed */
+    s = make_default_state(false);
+    memset(&a, 0, sizeof(a));
+    n = telem_handle_command("preset 1", &s, &a, reply, sizeof(reply));
+    assert_reply(n, reply, "OK p=1\n");
+    assert(a.req_preset == 1U && s.active_preset == 1U && !a.params_changed);
+
+    memset(&a, 0, sizeof(a));
+    n = telem_handle_command("preset 2", &s, &a, reply, sizeof(reply));
+    assert_reply(n, reply, "OK p=2\n");
+    assert(a.req_preset == 2U && s.active_preset == 1U && !a.params_changed);
+
+    const char *bad_preset[] = { "preset 0", "preset 3", "preset 1.0", "preset", "preset 1 2" };
+    for (size_t i = 0U; i < sizeof(bad_preset) / sizeof(bad_preset[0]); i++) {
+        memset(&a, 0, sizeof(a));
+        n = telem_handle_command(bad_preset[i], &s, &a, reply, sizeof(reply));
+        assert_reply(n, reply, "ERR RANGE\n");
+        assert(a.req_preset == 0U && s.active_preset == 1U && !a.params_changed);
+    }
+
+    /* start and stop in IDLE: set actions only, leave state.running false */
+    s = make_default_state(false);
+    memset(&a, 0, sizeof(a));
+    n = telem_handle_command("start", &s, &a, reply, sizeof(reply));
+    assert_reply(n, reply, "OK st=RUN\n");
+    assert(a.req_start && !a.req_stop && !s.running);
+
+    memset(&a, 0, sizeof(a));
+    n = telem_handle_command("stop", &s, &a, reply, sizeof(reply));
+    assert_reply(n, reply, "OK st=IDLE\n");
+    assert(a.req_stop && !a.req_start && !s.running);
+
+    /* Case-insensitive & extra spaces/tabs */
+    s = make_default_state(false);
+    memset(&a, 0, sizeof(a));
+    n = telem_handle_command("  Kp   28.5  ", &s, &a, reply, sizeof(reply));
+    assert_reply(n, reply, "OK kp=28.50\n");
+    assert(float_near(s.kp, 28.5f, 1e-4f) && a.params_changed);
+
+    memset(&a, 0, sizeof(a));
+    n = telem_handle_command("\tALPHA\t0.25\t", &s, &a, reply, sizeof(reply));
+    assert_reply(n, reply, "OK a=0.25\n");
+    assert(float_near(s.d_alpha, 0.25f, 1e-5f) && a.params_changed);
+
+    /* rate: 0..50 */
+    s = make_default_state(false);
+    memset(&a, 0, sizeof(a));
+    n = telem_handle_command("rate 0", &s, &a, reply, sizeof(reply));
+    assert_reply(n, reply, "OK rate=0\n");
+    assert(s.rate_hz == 0U && a.rate_changed && a.new_rate_hz == 0U);
+
+    memset(&a, 0, sizeof(a));
+    n = telem_handle_command("rate 50", &s, &a, reply, sizeof(reply));
+    assert_reply(n, reply, "OK rate=50\n");
+    assert(s.rate_hz == 50U && a.rate_changed && a.new_rate_hz == 50U);
+
+    const char *bad_rate[] = { "rate 51", "rate 25.5", "rate -1", "rate", "rate 10 20" };
+    for (size_t i = 0U; i < sizeof(bad_rate) / sizeof(bad_rate[0]); i++) {
+        memset(&a, 0, sizeof(a));
+        n = telem_handle_command(bad_rate[i], &s, &a, reply, sizeof(reply));
+        assert_reply(n, reply, "ERR RANGE\n");
+        assert(s.rate_hz == 50U && !a.rate_changed);
+    }
+
+    /* ping, get, unknown, empty */
+    s = make_default_state(false);
+    memset(&a, 0, sizeof(a));
+    n = telem_handle_command("  PiNg  ", &s, &a, reply, sizeof(reply));
+    assert_reply(n, reply, "PONG\n");
+
+    n = telem_handle_command("get", &s, &a, reply, sizeof(reply));
+    assert_reply(n, reply,
+                 "CFG st=IDLE p=1 spd=80.00 kp=28.50 kd=0.80 a=0.20 sc=1.00 rate=25 drop=3\n");
+
+    n = telem_handle_command("foo", &s, &a, reply, sizeof(reply));
+    assert_reply(n, reply, "ERR CMD\n");
+    n = telem_handle_command("foo 1 2", &s, &a, reply, sizeof(reply));
+    assert_reply(n, reply, "ERR CMD\n");
+    n = telem_handle_command("", &s, &a, reply, sizeof(reply));
+    assert_reply(n, reply, "ERR CMD\n");
+    n = telem_handle_command("   \t ", &s, &a, reply, sizeof(reply));
+    assert_reply(n, reply, "ERR CMD\n");
+
+    /* Extra unexpected args on ALL 0-arg commands -> ERR RANGE */
+    const char *bad_zero_arg[] = { "stop 1", "start now", "get all", "ping 1", "stop 1 2" };
+    for (size_t i = 0U; i < sizeof(bad_zero_arg) / sizeof(bad_zero_arg[0]); i++) {
+        memset(&a, 0, sizeof(a));
+        n = telem_handle_command(bad_zero_arg[i], &s, &a, reply, sizeof(reply));
+        assert_reply(n, reply, "ERR RANGE\n");
+        assert(!a.req_stop && !a.req_start);
+    }
+
+    /* Accumulation of actions across multiple commands without clearing prior fields */
+    s = make_default_state(false);
+    memset(&a, 0, sizeof(a));
+    assert_reply(telem_handle_command("kp 15", &s, &a, reply, sizeof(reply)), reply, "OK kp=15.00\n");
+    assert_reply(telem_handle_command("rate 10", &s, &a, reply, sizeof(reply)), reply, "OK rate=10\n");
+    assert_reply(telem_handle_command("preset 2", &s, &a, reply, sizeof(reply)), reply, "OK p=2\n");
+    assert_reply(telem_handle_command("start", &s, &a, reply, sizeof(reply)), reply, "OK st=RUN\n");
+    assert_reply(telem_handle_command("stop", &s, &a, reply, sizeof(reply)), reply, "OK st=IDLE\n");
+    assert(a.params_changed);
+    assert(a.rate_changed && a.new_rate_hz == 10U);
+    assert(a.req_preset == 2U);
+    assert(a.req_start);
+    assert(a.req_stop);
+
+    /* Reply buffer too small returns 0 and NUL-terminates safely */
+    char tiny[4];
+    memset(&a, 0, sizeof(a));
+    assert(telem_handle_command("ping", &s, &a, tiny, sizeof(tiny)) == 0U);
+    assert(tiny[0] == '\0');
+
+    /* NULL pointer safety */
+    assert_reply(telem_handle_command(NULL, &s, &a, reply, sizeof(reply)), reply, "ERR CMD\n");
+    reply[0] = 'X';
+    assert(telem_handle_command("ping", NULL, &a, reply, sizeof(reply)) == 0U);
+    assert(reply[0] == '\0');
+    reply[0] = 'X';
+    assert(telem_handle_command("ping", &s, NULL, reply, sizeof(reply)) == 0U);
+    assert(reply[0] == '\0');
+}
+
+static void test_cmd_running_interlocks(void)
+{
+    telem_state_t s = make_default_state(true);
+    telem_state_t orig = s;
+    telem_actions_t a;
+    char reply[128];
+    size_t n;
+
+    /* All IDLE-only commands rejected BEFORE arg/range validation */
+    const char *blocked[] = {
+        "start", "START", "start extra",
+        "kp 10", "kp", "kp 999", "kp 1 2",
+        "kd 1", "kd -5",
+        "alpha 0.2", "alpha 0",
+        "spd 50", "spd 999",
+        "scale 0.8", "scale 0",
+        "preset 2", "preset 9"
+    };
+    for (size_t i = 0U; i < sizeof(blocked) / sizeof(blocked[0]); i++) {
+        memset(&a, 0, sizeof(a));
+        n = telem_handle_command(blocked[i], &s, &a, reply, sizeof(reply));
+        assert_reply(n, reply, "ERR RUNNING\n");
+        assert(memcmp(&s, &orig, sizeof(s)) == 0);
+        assert(!a.req_start && !a.req_stop && a.req_preset == 0U &&
+               !a.params_changed && !a.rate_changed);
+    }
+
+    /* stop (lowercase & uppercase) allowed in RUNNING; state.running untouched */
+    memset(&a, 0, sizeof(a));
+    n = telem_handle_command("stop", &s, &a, reply, sizeof(reply));
+    assert_reply(n, reply, "OK st=IDLE\n");
+    assert(a.req_stop && !a.req_start && s.running);
+
+    memset(&a, 0, sizeof(a));
+    n = telem_handle_command("STOP", &s, &a, reply, sizeof(reply));
+    assert_reply(n, reply, "OK st=IDLE\n");
+    assert(a.req_stop && !a.req_start && s.running);
+
+    /* stop with extra arg -> ERR RANGE */
+    memset(&a, 0, sizeof(a));
+    n = telem_handle_command("stop 1", &s, &a, reply, sizeof(reply));
+    assert_reply(n, reply, "ERR RANGE\n");
+    assert(!a.req_stop);
+
+    /* ping allowed in RUNNING */
+    memset(&a, 0, sizeof(a));
+    n = telem_handle_command("ping", &s, &a, reply, sizeof(reply));
+    assert_reply(n, reply, "PONG\n");
+
+    /* rate allowed in RUNNING */
+    memset(&a, 0, sizeof(a));
+    n = telem_handle_command("rate 10", &s, &a, reply, sizeof(reply));
+    assert_reply(n, reply, "OK rate=10\n");
+    assert(s.rate_hz == 10U && a.rate_changed && a.new_rate_hz == 10U);
+
+    memset(&a, 0, sizeof(a));
+    n = telem_handle_command("rate 51", &s, &a, reply, sizeof(reply));
+    assert_reply(n, reply, "ERR RANGE\n");
+    assert(s.rate_hz == 10U && !a.rate_changed);
+
+    /* get allowed in RUNNING and reflects updated rate */
+    memset(&a, 0, sizeof(a));
+    n = telem_handle_command("get", &s, &a, reply, sizeof(reply));
+    assert_reply(n, reply,
+                 "CFG st=RUN p=1 spd=80.00 kp=28.50 kd=0.80 a=0.20 sc=1.00 rate=10 drop=3\n");
+
+    /* Unknown command in RUNNING -> ERR CMD */
+    memset(&a, 0, sizeof(a));
+    n = telem_handle_command("bogus", &s, &a, reply, sizeof(reply));
+    assert_reply(n, reply, "ERR CMD\n");
+}
+
 int main(void)
 {
     test_crc8_vectors();
     test_rx_parser_valid_crlf_resync_and_crc_err();
     test_ringbuf_wrap_and_atomic_write_all();
     test_fixed_point_parse_and_format();
+    test_cmd_idle_mutations_and_bounds();
+    test_cmd_running_interlocks();
     puts("test_telemetry_proto: ALL PASSED");
     return 0;
 }
