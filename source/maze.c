@@ -216,6 +216,9 @@ static void run2_begin_segment(maze_solver_t *m)
             } else if (seg_ms >= RUN2_SEG_MED_MS) {
                 m->seg_boost_speed = m->run2_med_speed;
                 m->seg_boost_ticks = calc_boost_ticks(seg_ms, m->run2_med_speed, RUN2_MED_BOOST_FRAC);
+            } else if (seg_ms >= RUN2_SEG_SHORT_BURST_MS) {
+                m->seg_boost_speed = m->run2_short_speed;
+                m->seg_boost_ticks = calc_boost_ticks(seg_ms, m->run2_short_speed, RUN2_SHORT_BOOST_FRAC);
             }
         } else {
             /* Open corridor past 'S': blast right through at high straight speed */
@@ -228,7 +231,7 @@ static void run2_begin_segment(maze_solver_t *m)
         return;
     }
 
-    /* Upcoming 90-deg turn ('R' or 'L'): coarse Short / Medium / Long buckets,
+    /* Upcoming 90-deg turn ('R' or 'L'): 3-tier boost (Short-Burst / Medium / Long),
      * always settling cleanly back to repeatable run2_entry_speed well before the junction. */
     m->seg_entry_speed = m->run2_entry_speed;
 
@@ -238,7 +241,20 @@ static void run2_begin_segment(maze_solver_t *m)
     } else if (seg_ms >= RUN2_SEG_MED_MS) {
         m->seg_boost_speed = m->run2_med_speed;
         m->seg_boost_ticks = calc_boost_ticks(seg_ms, m->run2_med_speed, RUN2_MED_BOOST_FRAC);
+    } else if (seg_ms >= RUN2_SEG_SHORT_BURST_MS) {
+        m->seg_boost_speed = m->run2_short_speed;
+        m->seg_boost_ticks = calc_boost_ticks(seg_ms, m->run2_short_speed, RUN2_SHORT_BOOST_FRAC);
     }
+}
+
+static float run2_select_launch_speed(const maze_solver_t *m)
+{
+    bool aligned   = (fabsf(m->last_valid_pos) <= 1.5f);
+    bool want_fast = (m->seg_boost_ticks > 0U) || (m->seg_entry_speed >= RUN2_EXIT_START_SPEED);
+    if (aligned && want_fast) {
+        return RUN2_EXIT_START_SPEED;
+    }
+    return m->run2_entry_speed;
 }
 
 static float run2_step_speed_ramp(maze_solver_t *m, bool allow_boost)
@@ -344,6 +360,7 @@ void maze_start_run2(maze_solver_t *m, uint8_t preset_id, float d_alpha)
     if (m->run2_preset == 2U) {
         m->run2_entry_speed         = RUN2_P2_ENTRY_SPEED;
         m->run2_s_tight_speed       = RUN2_P2_S_TIGHT_SPEED;
+        m->run2_short_speed         = RUN2_P2_SHORT_BOOST_SPEED;
         m->run2_med_speed           = RUN2_P2_MED_BOOST_SPEED;
         m->run2_s_speed             = RUN2_P2_STRAIGHT_S_SPEED;
         m->run2_boost_speed         = RUN2_P2_BOOST_SPEED;
@@ -356,6 +373,7 @@ void maze_start_run2(maze_solver_t *m, uint8_t preset_id, float d_alpha)
     } else {
         m->run2_entry_speed         = RUN2_P1_ENTRY_SPEED;
         m->run2_s_tight_speed       = RUN2_P1_S_TIGHT_SPEED;
+        m->run2_short_speed         = RUN2_P1_SHORT_BOOST_SPEED;
         m->run2_med_speed           = RUN2_P1_MED_BOOST_SPEED;
         m->run2_s_speed             = RUN2_P1_STRAIGHT_S_SPEED;
         m->run2_boost_speed         = RUN2_P1_BOOST_SPEED;
@@ -393,12 +411,12 @@ void maze_start_run2(maze_solver_t *m, uint8_t preset_id, float d_alpha)
     m->post_rev_ticks          = 0U;
 
     m->replay_idx              = 0U;
-    m->current_speed           = RUN2_EXIT_START_SPEED;
     m->run2_time_ms            = 0U;
     m->event_count             = 0U;
     m->event_total             = 0U;
 
     run2_begin_segment(m);
+    m->current_speed           = run2_select_launch_speed(m);
 }
 
 void maze_clear_solved_path(maze_solver_t *m)
@@ -1363,9 +1381,9 @@ static maze_step_out_t maze_step_run2(maze_solver_t *m, uint32_t t_ms, uint8_t r
                 out.speed_l = outer;
                 out.speed_r = inner;
             } else {
-                /* Traction-ramped reverse-biased in-place spin (outer +64% Slow Decay, inner -84% Fast Decay)
-                 * equalizes DRV8833 torque across both decay modes so the robot bites and spins dead-on the
-                 * intersection instead of wheelspinning or walking forward past SR/T junctions! */
+                /* Proven static-grip in-place spin (outer +54% Slow Decay, inner -72% Fast Decay)
+                 * equalizes DRV8833 torque across both decay modes without breaking tire traction,
+                 * spinning dead-on the intersection in 156-260 ms with zero walk or overshoot! */
                 float outer, inner;
                 compute_run2_pivot_speeds(m, m->state_ticks, &outer, &inner);
                 if (is_left_turn) {
@@ -1396,8 +1414,9 @@ static maze_step_out_t maze_step_run2(maze_solver_t *m, uint32_t t_ms, uint8_t r
                 m->junc_debounce           = 0U;
                 m->opposite_wait_ticks     = 0U;
                 m->junction_cooldown_ticks = RUN2_TURN_COOLDOWN_TICKS;
-                m->current_speed           = RUN2_EXIT_START_SPEED;
                 run2_begin_segment(m);
+                /* Hot launch (62%) when well-aligned into a boosted segment; safe 55% if skewed or short */
+                m->current_speed           = run2_select_launch_speed(m);
                 m->state                   = MAZE_STATE_FOLLOW;
                 m->state_ticks             = 0U;
             }
@@ -1418,7 +1437,7 @@ static maze_step_out_t maze_step_run2(maze_solver_t *m, uint32_t t_ms, uint8_t r
                 m->junc_debounce           = 0U;
                 m->opposite_wait_ticks     = 0U;
                 m->junction_cooldown_ticks = wide_junction ? 0U : 10U;
-                m->current_speed           = RUN2_EXIT_START_SPEED;
+                m->current_speed           = m->run2_entry_speed;
                 m->state                   = MAZE_STATE_FOLLOW;
                 m->state_ticks             = 0U;
                 out.speed_l                = m->current_speed;

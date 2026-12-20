@@ -136,6 +136,7 @@ typedef struct {
     uint16_t          seg_boost_ticks;
     float             run2_entry_speed;
     float             run2_s_tight_speed;
+    float             run2_short_speed;
     float             run2_med_speed;
     float             run2_s_speed;
     float             run2_boost_speed;
